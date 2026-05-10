@@ -228,21 +228,27 @@ def test_pending_ci_yields_awaiting_tests():
     )
     assert a is not None
     assert "autoreview/awaiting-tests" in a.labels_to_add
-    assert a.final_state == "awaiting-tests"
+    assert a.final_state == "awaiting_tests"
 
 
-def test_unchanged_sha_no_new_comments_skips():
-    from github_reviewer.state.repository import ItemRecord
-
-    pr = _pr(head_sha="b" * 40)
-    prior = ItemRecord(
-        project="proj", item_type="pr", item_number=1,
-        state="done", last_sha="b" * 40, last_reviewed_at="2026-01-01",
-        last_reviewed_comment_id=10, last_verdict="trivial",
-        last_action="auto-merge", started_at=None,
+def test_needs_info_enters_awaiting_author():
+    pr = _pr()
+    merged = merge_pr_reports(
+        PRAnalyzerResult(
+            verdict="needs-info",
+            summary="cannot judge",
+            questions=["What behavior should empty titles have?"],
+        ),
+        None,
     )
-    a = pre_analysis_gate(
-        _ctx(pr, prior=prior), bot_login="bot", dry_run=False
+    ctx = PRPostAnalysisCtx(
+        project=_project(auto_merge=True),
+        pr=pr,
+        merged=merged,
+        is_fork=False,
+        has_codeowners_match=False,
+        dry_run=False,
     )
-    assert a is not None
-    assert a.is_noop
+    a = decide_after_analysis(ctx)
+    assert a.final_state == "awaiting_author"
+    assert "autoreview/needs-info" in a.labels_to_add

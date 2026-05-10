@@ -1,4 +1,4 @@
-"""Idempotency + atomic-lock guarantees for processed_items."""
+"""Idempotency + atomic-lock guarantees for items."""
 
 from __future__ import annotations
 
@@ -33,11 +33,11 @@ async def test_lock_releases_after_decision(repo: Repository) -> None:
     assert await repo.acquire_lock("p1", "pr", 1, stale_after_s=600)
     await repo.update_after_decision(
         "p1", "pr", 1,
-        new_state="done",
+        new_state="reviewed",
         last_sha="abc",
-        last_reviewed_comment_id=None,
         last_verdict="trivial",
         last_action="auto-merge",
+        last_input_fingerprint="fp1",
     )
     # After decision recorded, a new run can re-acquire on next tick.
     assert await repo.acquire_lock("p1", "pr", 1, stale_after_s=600)
@@ -50,7 +50,7 @@ async def test_stale_lock_is_reclaimed(repo: Repository, tmp_path: Path) -> None
 
     async with aiosqlite.connect(repo.db_path) as db:
         await db.execute(
-            "UPDATE processed_items SET started_at = '2000-01-01T00:00:00+00:00' "
+            "UPDATE items SET started_at = '2000-01-01T00:00:00+00:00' "
             "WHERE project='p1' AND item_type='pr' AND item_number=7"
         )
         await db.commit()
@@ -66,3 +66,34 @@ async def test_disjoint_items_dont_block(repo: Repository) -> None:
     )
     assert a is True
     assert b is True
+
+
+async def test_outbox_pending_retry_clears_previous_error(repo: Repository) -> None:
+    await repo.record_outbox_pending(
+        run_id=None,
+        project="p1",
+        item_type="issue",
+        item_number=1,
+        action="issue_comment",
+        input_fingerprint="fp",
+        idempotency_key="key",
+        body_hash="body",
+        payload={"try": 1},
+    )
+    await repo.mark_outbox_error("key", "network")
+    await repo.record_outbox_pending(
+        run_id=None,
+        project="p1",
+        item_type="issue",
+        item_number=1,
+        action="issue_comment",
+        input_fingerprint="fp",
+        idempotency_key="key",
+        body_hash="body",
+        payload={"try": 2},
+    )
+
+    record = await repo.get_outbox_action("key")
+    assert record is not None
+    assert record.status == "pending"
+    assert record.error is None

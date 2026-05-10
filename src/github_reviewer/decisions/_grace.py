@@ -10,13 +10,13 @@ from datetime import UTC, datetime, timedelta
 NEEDS_INFO_GRACE_HOURS = 48
 
 
-def grace_period_elapsed(last_reviewed_at: str | None) -> bool:
+def grace_period_elapsed(waiting_since: str | None) -> bool:
     """Return True iff the bot last spoke ≥ NEEDS_INFO_GRACE_HOURS ago."""
 
-    if not last_reviewed_at:
+    if not waiting_since:
         return False
     try:
-        last = datetime.fromisoformat(last_reviewed_at)
+        last = datetime.fromisoformat(waiting_since)
     except ValueError:
         return False
     if last.tzinfo is None:

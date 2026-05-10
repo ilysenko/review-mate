@@ -16,7 +16,11 @@ from .labels import ensure_labels
 from .logging_setup import setup_logging
 from .orchestrator import (
     WATCH_INTERVAL_DEFAULT_S,
+)
+from .orchestrator import (
     run as run_orchestrator,
+)
+from .orchestrator import (
     run_watch as run_orchestrator_watch,
 )
 from .projects import load_all_projects
@@ -39,7 +43,7 @@ def main() -> None:
     type=click.Choice(["full", "fasttick", "once", "watch"], case_sensitive=False),
     default="full",
     help=(
-        "full = standard hourly tick; fasttick = re-poll awaiting-tests; "
+        "full = standard hourly tick; fasttick = re-poll awaiting_tests; "
         "once = single interactive tick with the Rich Live UI; "
         "watch = foreground forever-loop with the Live UI (Ctrl+C to stop)"
     ),
@@ -109,7 +113,7 @@ async def _status_async(settings) -> None:
         cursor = await db.execute(
             """
             SELECT project, item_type, state, COUNT(*) AS n
-            FROM processed_items
+            FROM items
             GROUP BY project, item_type, state
             ORDER BY project, item_type, state
             """

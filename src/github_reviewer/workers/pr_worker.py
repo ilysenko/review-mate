@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from ..analyzers.base import (
@@ -13,6 +14,7 @@ from ..analyzers.base import (
 )
 from ..analyzers.merger import MergedPRReport, merge_pr_reports
 from ..analyzers.prompts import render_pr_prompt
+from ..decisions._grace import NEEDS_INFO_GRACE_HOURS, grace_period_elapsed
 from ..decisions.pr import (
     PRAction,
     PRPostAnalysisCtx,
@@ -22,8 +24,15 @@ from ..decisions.pr import (
     is_fork,
     pre_analysis_gate,
 )
+from ..github.activity import (
+    Activity,
+    activity_cursor_json,
+    human_fingerprint_parts,
+    normalize_pr_activities,
+    stable_fingerprint,
+)
 from ..github.client import GitHubError
-from ..github.models import IssueComment, PullRequest
+from ..github.models import CheckRun, IssueComment, PullRequest, WorkflowRun
 from ..state.repository import ItemRecord
 from ..ui.events import (
     AnalyzerFinished,
@@ -35,6 +44,7 @@ from ..ui.events import (
 )
 from ..workspace.secrets import redact, scan_directory
 from .context import WorkerContext
+from .outbound import post_issue_comment_once, post_pr_review_once
 
 if TYPE_CHECKING:
     pass
@@ -91,7 +101,6 @@ async def process_pr(ctx: WorkerContext, summary_pr: PullRequest) -> bool:
                     project_name, "pr", summary_pr.number,
                     new_state="error",
                     last_sha=summary_pr.head.sha,
-                    last_reviewed_comment_id=None,
                     last_verdict=None,
                     last_action="cancelled" if is_cancel else "error",
                 )
@@ -120,18 +129,43 @@ async def _process_pr_inner(
     await ctx.bus.emit(ItemStageChanged(project_name, "pr", summary_pr.number, "fetching"))
     pr = await ctx.gh.get_pr(owner, repo, summary_pr.number)
 
-    # Fetch comments (for "new since last review" check + bot self-filter).
+    # Fetch all user-visible activity. Bot output is identified by our hidden
+    # marker, not by login, so same-account human comments still count.
     comments = await ctx.gh.list_issue_comments(owner, repo, pr.number)
-    new_comments_since_last = _comments_since(comments, prior)
+    reviews = await ctx.gh.list_pr_reviews(owner, repo, pr.number)
+    review_comments = await ctx.gh.list_pr_review_comments(owner, repo, pr.number)
+    activities = normalize_pr_activities(comments, reviews, review_comments)
 
     # Fetch check runs + workflow runs for head SHA.
     check_runs = await ctx.gh.list_check_runs(owner, repo, pr.head.sha)
     workflow_runs = await ctx.gh.list_workflow_runs_for_sha(owner, repo, pr.head.sha)
+    input_fingerprint = _pr_input_fingerprint(
+        pr,
+        activities,
+        check_runs,
+        workflow_runs,
+        labels_prefix=project.config.labels_prefix,
+    )
 
-    # Pre-clone gates (skip / draft / unchanged) need no clone or scan.
-    quick_gate = _quick_pre_gate(pr, prior, new_comments_since_last, ctx)
+    same = _same_input_action(ctx, pr, prior, input_fingerprint)
+    if same is not None:
+        is_escalation = same.reason.startswith("needs-info grace period elapsed")
+        return await _execute(
+            ctx,
+            pr,
+            same,
+            activities,
+            input_fingerprint=input_fingerprint,
+            touch_processed_at=is_escalation,
+            waiting_since=None if is_escalation else (prior.waiting_since if prior else None),
+        )
+
+    # Pre-clone gates (skip / draft) need no clone or scan.
+    quick_gate = _quick_pre_gate(pr, prior, [], ctx)
     if quick_gate is not None:
-        return await _execute(ctx, pr, quick_gate, comments)
+        return await _execute(
+            ctx, pr, quick_gate, activities, input_fingerprint=input_fingerprint
+        )
 
     # Clone for analyzers + secrets scan.
     await ctx.bus.emit(ItemStageChanged(project_name, "pr", pr.number, "cloning"))
@@ -164,6 +198,8 @@ async def _process_pr_inner(
                 labels_to_add=[f"{project.config.labels_prefix}/error"],
                 reason=f"clone failed: {exc}",
             ),
+            activities,
+            input_fingerprint=input_fingerprint,
         )
 
     try:
@@ -182,7 +218,7 @@ async def _process_pr_inner(
             project=project.config,
             pr=pr,
             prior=prior,
-            new_comments_since_last=new_comments_since_last,
+            new_comments_since_last=[],
             check_runs=check_runs,
             workflow_runs=workflow_runs,
             codeowners_text=codeowners_text,
@@ -193,7 +229,9 @@ async def _process_pr_inner(
 
         action_pre = pre_analysis_gate(pre_ctx, bot_login=ctx.bot_login, dry_run=ctx.dry_run)
         if action_pre is not None:
-            return await _execute(ctx, pr, action_pre, comments)
+            return await _execute(
+                ctx, pr, action_pre, activities, input_fingerprint=input_fingerprint
+            )
 
         # Run analyzers in parallel.
         await ctx.bus.emit(ItemStageChanged(project_name, "pr", pr.number, "analyzing"))
@@ -210,6 +248,7 @@ async def _process_pr_inner(
             diff_excerpt=diff_excerpt,
             comments=comments,
             bot_login=ctx.bot_login,
+            activities=activities,
         )
 
         analyzer_outputs = await _run_analyzers(ctx, prompt, clone.path, pr.number)
@@ -234,12 +273,120 @@ async def _process_pr_inner(
             dry_run=ctx.dry_run,
         )
         action = decide_after_analysis(post_ctx)
-        return await _execute(ctx, pr, action, comments)
+        return await _execute(
+            ctx, pr, action, activities, input_fingerprint=input_fingerprint
+        )
     finally:
         await ctx.cloner.cleanup(clone)
 
 
 # ---------- helpers ----------
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _pr_input_fingerprint(
+    pr: PullRequest,
+    activities: list[Activity],
+    check_runs: list[CheckRun],
+    workflow_runs: list[WorkflowRun],
+    *,
+    labels_prefix: str,
+) -> str:
+    bot_label_prefix = f"{labels_prefix}/"
+    return stable_fingerprint(
+        {
+            "head_sha": pr.head.sha,
+            "draft": pr.draft,
+            "mergeable_state": pr.mergeable_state,
+            "labels": sorted(
+                label.name
+                for label in pr.labels
+                if not label.name.startswith(bot_label_prefix)
+            ),
+            "human_activity": human_fingerprint_parts(activities),
+            "checks": sorted(
+                (
+                    {
+                        "id": c.id,
+                        "name": c.name,
+                        "status": c.status,
+                        "conclusion": c.conclusion,
+                    }
+                    for c in check_runs
+                ),
+                key=lambda c: (c["name"], c["id"]),
+            ),
+            "workflow_runs": sorted(
+                (
+                    {
+                        "id": r.id,
+                        "status": r.status,
+                        "conclusion": r.conclusion,
+                        "head_sha": r.head_sha,
+                    }
+                    for r in workflow_runs
+                ),
+                key=lambda r: r["id"],
+            ),
+        }
+    )
+
+
+def _same_input_action(
+    ctx: WorkerContext,
+    pr: PullRequest,
+    prior: ItemRecord | None,
+    input_fingerprint: str,
+) -> PRAction | None:
+    if (
+        prior is None
+        or prior.state in ("error", "running")
+        or prior.last_input_fingerprint != input_fingerprint
+    ):
+        return None
+
+    p = ctx.project.config.labels_prefix
+    fork_labels = [f"{p}/fork"] if is_fork(pr) else []
+    if prior.state == "awaiting_author" and grace_period_elapsed(prior.waiting_since):
+        return PRAction(
+            final_state="needs_human",
+            final_verdict=prior.last_verdict or "needs-info",
+            labels_to_add=[f"{p}/needs-human", *fork_labels],
+            labels_to_remove=[f"{p}/needs-info", f"{p}/auto-merged"],
+            comment_body=(
+                "## Bot - escalating to human\n\n"
+                f"No response from the author and no new commits in "
+                f"{NEEDS_INFO_GRACE_HOURS} hours since the bot asked for "
+                "clarification. Handing this off to a maintainer for review."
+            ),
+            reason="needs-info grace period elapsed; escalated to human",
+        )
+
+    return PRAction(
+        final_state=prior.state,
+        final_verdict=prior.last_verdict,
+        reason="input unchanged; no new human activity",
+    )
+
+
+def _waiting_since(action: PRAction, current: str | None = None) -> str | None:
+    if action.final_state == "awaiting_author":
+        return current or _now()
+    return None
+
+
+def _action_slug(prefix: str, reason: str) -> str:
+    slug = "".join(ch if ch.isalnum() else "_" for ch in reason.lower()).strip("_")
+    return f"{prefix}_{slug[:48]}" if slug else prefix
+
+
+def _pr_comment_action_name(action: PRAction) -> str:
+    if action.reason.startswith("needs-info grace period elapsed"):
+        return "pr_escalation"
+    return _action_slug("pr_comment", action.reason)
+
 
 def _quick_pre_gate(
     pr: PullRequest,
@@ -261,49 +408,21 @@ def _quick_pre_gate(
         secrets_findings=[],
         is_first_time_contributor=False,
     )
-    # Only check skip/draft/unchanged gates here. The full gate runs after we
-    # have CI + secrets + codeowners data.
+    # Only check skip/draft here. Same-input handling already ran, and the full
+    # gate runs after we have CI + secrets + codeowners data.
     p = ctx.project.config.labels_prefix
     if any(lbl.name == f"{p}/skip" for lbl in pr.labels):
-        return PRAction(final_state="done", final_verdict=None, reason="skip label")
+        return PRAction(final_state="skipped", final_verdict=None, reason="skip label")
     if pr.draft:
         return PRAction(
-            final_state="done",
+            final_state="skipped",
             final_verdict=None,
             labels_to_add=[f"{p}/draft"],
             reason="PR is draft",
         )
-    # Same-SHA short-circuit, but only if the prior tick actually finished
-    # successfully (state != 'error'/'running'). 'error' means the previous
-    # tick exploded — we want a retry, not silently inheriting the failure.
-    # 'running' means we just acquired the lock ourselves; mirroring it back
-    # would re-persist the temporary lock state into the DB.
-    if (
-        prior
-        and prior.last_sha == pr.head.sha
-        and prior.state not in ("error", "running")
-    ):
-        new_human = [
-            c for c in new_comments_since_last
-            if c.user.login.lower() != ctx.bot_login.lower()
-        ]
-        if not new_human:
-            return PRAction(
-                final_state=prior.state,
-                final_verdict=prior.last_verdict,
-                reason="head SHA unchanged and no new human comments",
-            )
     _ = cheap_pre  # silence unused warning; kept for symmetry
+    _ = prior, new_comments_since_last
     return None
-
-
-def _comments_since(
-    comments: list[IssueComment], prior: ItemRecord | None
-) -> list[IssueComment]:
-    if prior is None or prior.last_reviewed_comment_id is None:
-        return comments
-    cutoff = prior.last_reviewed_comment_id
-    return [c for c in comments if c.id > cutoff]
 
 
 async def _maybe_codeowners(
@@ -367,13 +486,18 @@ async def _execute(
     ctx: WorkerContext,
     pr: PullRequest,
     action: PRAction,
-    comments: list[IssueComment],
+    activities: list[Activity],
+    *,
+    input_fingerprint: str,
+    touch_processed_at: bool = True,
+    waiting_since: str | None = None,
 ) -> bool:
     project_name = ctx.project.config.name
     owner, repo = ctx.project.config.owner, ctx.project.config.repo_name
 
     mutated = False
-    posted_comment_id: int | None = None
+    last_outbound_key: str | None = None
+    outbound_error: str | None = None
 
     # 1. Approve workflow runs first (test-running unblock).
     for run_id in action.approve_workflow_runs:
@@ -417,32 +541,35 @@ async def _execute(
     # 4. Comment / review.
     if action.review is not None:
         try:
-            await ctx.gh.create_pr_review(
-                owner, repo, pr.number,
+            _, posted, last_outbound_key = await post_pr_review_once(
+                ctx,
+                item_number=pr.number,
                 body=action.review.body,
                 event=action.review.event,
                 comments=action.review.comments,
+                action="pr_review",
+                input_fingerprint=input_fingerprint,
+                activities=activities,
             )
-            mutated = True
-            await ctx.repo.record_action(
-                ctx.run_id, project_name, "pr", pr.number,
-                "review", {"event": action.review.event},
-            )
+            mutated = mutated or posted
         except GitHubError as e:
             logger.warning("create_pr_review failed: %s", e)
+            outbound_error = f"create_pr_review failed: {e}"
     elif action.comment_body:
         try:
-            posted = await ctx.gh.add_issue_comment(
-                owner, repo, pr.number, action.comment_body
+            _, posted, last_outbound_key = await post_issue_comment_once(
+                ctx,
+                item_type="pr",
+                item_number=pr.number,
+                body=action.comment_body,
+                action=_pr_comment_action_name(action),
+                input_fingerprint=input_fingerprint,
+                activities=activities,
             )
-            posted_comment_id = posted.get("id") if isinstance(posted, dict) else None
-            mutated = True
-            await ctx.repo.record_action(
-                ctx.run_id, project_name, "pr", pr.number,
-                "comment", {"len": len(action.comment_body)},
-            )
+            mutated = mutated or posted
         except GitHubError as e:
             logger.warning("add_issue_comment failed: %s", e)
+            outbound_error = f"add_issue_comment failed: {e}"
 
     # 5. Merge.
     if action.merge:
@@ -459,28 +586,37 @@ async def _execute(
             )
         except GitHubError as e:
             logger.warning("merge_pr failed: %s", e)
+            outbound_error = f"merge_pr failed: {e}"
             await ctx.gh.add_labels(
                 owner, repo, pr.number,
                 [f"{ctx.project.config.labels_prefix}/error"],
             )
 
-    # Cutoff for "what we've already seen". Prefer the bot's just-posted
-    # comment id; if the bot didn't post a comment this tick, use the latest
-    # existing comment so the next tick won't replay the whole thread.
-    cutoff_id = posted_comment_id or (comments[-1].id if comments else None)
+    next_waiting_since = (
+        waiting_since
+        if waiting_since is not None
+        else _waiting_since(action)
+    )
+    if outbound_error:
+        next_waiting_since = None
     await ctx.repo.update_after_decision(
         project_name, "pr", pr.number,
-        new_state=action.final_state,
+        new_state="error" if outbound_error else action.final_state,
         last_sha=pr.head.sha,
-        last_reviewed_comment_id=cutoff_id,
         last_verdict=action.final_verdict,
-        last_action=action.reason or "noop",
+        last_action=outbound_error or action.reason or "noop",
+        last_input_fingerprint=input_fingerprint,
+        last_activity_cursor_json=activity_cursor_json(activities),
+        waiting_since=next_waiting_since,
+        last_outbound_key=last_outbound_key,
+        touch_processed_at=touch_processed_at,
     )
 
     await ctx.bus.emit(
         ItemFinished(
             project=project_name, item_type="pr", number=pr.number,
-            verdict=action.final_verdict, action=action.reason or "noop",
+            verdict=action.final_verdict,
+            action=outbound_error or action.reason or "noop",
         )
     )
 

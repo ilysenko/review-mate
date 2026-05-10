@@ -1,4 +1,4 @@
-"""aiosqlite database connection + schema migrations."""
+"""aiosqlite database connection + clean-state schema."""
 
 from __future__ import annotations
 
@@ -28,23 +28,64 @@ SCHEMA: tuple[str, ...] = (
     )
     """,
     """
-    CREATE TABLE IF NOT EXISTS processed_items (
+    CREATE TABLE IF NOT EXISTS items (
         project TEXT NOT NULL,
         item_type TEXT NOT NULL,
         item_number INTEGER NOT NULL,
-        state TEXT NOT NULL DEFAULT 'idle',
+        state TEXT NOT NULL DEFAULT 'new',
         last_sha TEXT,
-        last_reviewed_at TEXT,
-        last_reviewed_comment_id INTEGER,
+        last_input_fingerprint TEXT,
+        last_activity_cursor_json TEXT,
+        last_processed_at TEXT,
+        waiting_since TEXT,
         last_verdict TEXT,
         last_action TEXT,
+        last_outbound_key TEXT,
         started_at TEXT,
         PRIMARY KEY (project, item_type, item_number)
     )
     """,
     """
     CREATE INDEX IF NOT EXISTS idx_state
-        ON processed_items(state, last_reviewed_at)
+        ON items(state, last_processed_at)
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS item_events (
+        id INTEGER PRIMARY KEY,
+        run_id INTEGER REFERENCES runs(id),
+        project TEXT NOT NULL,
+        item_type TEXT NOT NULL,
+        item_number INTEGER NOT NULL,
+        event TEXT NOT NULL,
+        payload_json TEXT,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_item_events_item
+        ON item_events(project, item_type, item_number, created_at)
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS outbox_actions (
+        idempotency_key TEXT PRIMARY KEY,
+        run_id INTEGER REFERENCES runs(id),
+        project TEXT NOT NULL,
+        item_type TEXT NOT NULL,
+        item_number INTEGER NOT NULL,
+        action TEXT NOT NULL,
+        input_fingerprint TEXT NOT NULL,
+        body_hash TEXT,
+        payload_json TEXT,
+        status TEXT NOT NULL,
+        github_id TEXT,
+        error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_outbox_item
+        ON outbox_actions(project, item_type, item_number, created_at)
     """,
     """
     CREATE TABLE IF NOT EXISTS analyzer_outputs (
@@ -92,7 +133,18 @@ SCHEMA: tuple[str, ...] = (
     """,
 )
 
-CURRENT_VERSION = 1
+CURRENT_VERSION = 2
+DROP_TABLES: tuple[str, ...] = (
+    "budget_ledger",
+    "actions_log",
+    "analyzer_outputs",
+    "outbox_actions",
+    "item_events",
+    "processed_items",
+    "items",
+    "runs",
+    "schema_version",
+)
 
 
 async def init_db(db_path: Path) -> None:
@@ -101,15 +153,36 @@ async def init_db(db_path: Path) -> None:
         await db.execute("PRAGMA journal_mode = WAL")
         await db.execute("PRAGMA synchronous = NORMAL")
         await db.execute("PRAGMA foreign_keys = ON")
+        await _reset_if_schema_changed(db)
         for stmt in SCHEMA:
             await db.execute(stmt)
-        cursor = await db.execute("SELECT version FROM schema_version")
-        row = await cursor.fetchone()
-        if row is None:
-            await db.execute(
-                "INSERT INTO schema_version(version) VALUES (?)", (CURRENT_VERSION,)
-            )
+        await db.execute("DELETE FROM schema_version")
+        await db.execute(
+            "INSERT INTO schema_version(version) VALUES (?)", (CURRENT_VERSION,)
+        )
         await db.commit()
+
+
+async def _reset_if_schema_changed(db: aiosqlite.Connection) -> None:
+    """Drop bot-owned tables on schema mismatch.
+
+    This project intentionally has no legacy compatibility path while the bot is
+    being hardened. Runtime state is disposable; GitHub markers/outbox keys are
+    the durable guard against reposting.
+    """
+
+    cursor = await db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='schema_version'"
+    )
+    if await cursor.fetchone() is None:
+        return
+    cursor = await db.execute("SELECT version FROM schema_version LIMIT 1")
+    row = await cursor.fetchone()
+    version = int(row[0]) if row else 0
+    if version == CURRENT_VERSION:
+        return
+    for table in DROP_TABLES:
+        await db.execute(f"DROP TABLE IF EXISTS {table}")
 
 
 @asynccontextmanager

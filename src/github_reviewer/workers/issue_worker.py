@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import UTC, datetime
 
 from ..analyzers.base import (
     AnalyzerRawResult,
@@ -12,14 +13,23 @@ from ..analyzers.base import (
 )
 from ..analyzers.merger import merge_issue_reports
 from ..analyzers.prompts import render_issue_prompt
+from ..decisions._grace import NEEDS_INFO_GRACE_HOURS, grace_period_elapsed
 from ..decisions.issue import (
     IssueAction,
     IssueDecisionCtx,
     decide_after_analysis,
     pre_analysis_gate,
 )
+from ..github.activity import (
+    Activity,
+    activity_cursor_json,
+    human_fingerprint_parts,
+    normalize_issue_activities,
+    stable_fingerprint,
+)
 from ..github.client import GitHubError
 from ..github.models import Issue
+from ..state.repository import ItemRecord
 from ..ui.events import (
     AnalyzerFinished,
     AnalyzerStarted,
@@ -30,16 +40,16 @@ from ..ui.events import (
 )
 from ..workspace.secrets import redact
 from .context import WorkerContext
+from .outbound import post_issue_comment_once
 
 logger = logging.getLogger(__name__)
 
 
 async def process_issue(ctx: WorkerContext, summary: Issue) -> bool:
     project_name = ctx.project.config.name
-    # Snapshot the prior decision state BEFORE acquiring the lock — otherwise
-    # `prior.state` would reflect the temporary 'running' value our own lock
-    # is about to set, and the pre-gate's `state == 'done'` short-circuit
-    # would never fire, causing analyzers to run on every tick.
+    # Snapshot the prior decision state before acquiring the lock so the
+    # fingerprint state machine can compare against the last completed input,
+    # not our temporary 'running' lock row.
     prior = await ctx.repo.get_item(project_name, "issue", summary.number)
 
     locked = await ctx.repo.acquire_lock(
@@ -79,7 +89,6 @@ async def process_issue(ctx: WorkerContext, summary: Issue) -> bool:
                     project_name, "issue", summary.number,
                     new_state="error",
                     last_sha=None,
-                    last_reviewed_comment_id=None,
                     last_verdict=None,
                     last_action="cancelled" if is_cancel else "error",
                 )
@@ -106,6 +115,23 @@ async def _process_issue_inner(
 
     issue = summary
     comments = await ctx.gh.list_issue_comments(owner, repo, issue.number)
+    activities = normalize_issue_activities(comments)
+    input_fingerprint = _issue_input_fingerprint(
+        issue, activities, labels_prefix=project.config.labels_prefix
+    )
+
+    same = _same_input_action(ctx, issue, prior, input_fingerprint)
+    if same is not None:
+        is_escalation = same.reason.startswith("needs-info grace period elapsed")
+        return await _execute(
+            ctx,
+            issue,
+            same,
+            activities,
+            input_fingerprint=input_fingerprint,
+            touch_processed_at=is_escalation,
+            waiting_since=None if is_escalation else (prior.waiting_since if prior else None),
+        )
 
     decision_ctx = IssueDecisionCtx(
         project=project.config,
@@ -118,7 +144,9 @@ async def _process_issue_inner(
 
     pre = pre_analysis_gate(decision_ctx)
     if pre is not None:
-        return await _execute(ctx, issue, pre, comments)
+        return await _execute(
+            ctx, issue, pre, activities, input_fingerprint=input_fingerprint
+        )
 
     # Run analyzers (no clone needed for issues; they triage from text).
     await ctx.bus.emit(
@@ -130,6 +158,7 @@ async def _process_issue_inner(
         repo_full=project.config.repo,
         comments=comments,
         bot_login=ctx.bot_login,
+        activities=activities,
     )
 
     raw_outputs = await _run_analyzers(ctx, prompt, issue.number)
@@ -146,7 +175,78 @@ async def _process_issue_inner(
 
     decision_ctx.merged = merged
     action = decide_after_analysis(decision_ctx)
-    return await _execute(ctx, issue, action, comments)
+    return await _execute(
+        ctx, issue, action, activities, input_fingerprint=input_fingerprint
+    )
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _issue_input_fingerprint(
+    issue: Issue, activities: list[Activity], *, labels_prefix: str
+) -> str:
+    bot_label_prefix = f"{labels_prefix}/"
+    return stable_fingerprint(
+        {
+            "title": issue.title,
+            "body": issue.body or "",
+            "labels": sorted(
+                label.name
+                for label in issue.labels
+                if not label.name.startswith(bot_label_prefix)
+            ),
+            "human_activity": human_fingerprint_parts(activities),
+        }
+    )
+
+
+def _same_input_action(
+    ctx: WorkerContext,
+    issue: Issue,
+    prior: ItemRecord | None,
+    input_fingerprint: str,
+) -> IssueAction | None:
+    if (
+        prior is None
+        or prior.state in ("error", "running")
+        or prior.last_input_fingerprint != input_fingerprint
+    ):
+        return None
+
+    p = ctx.project.config.labels_prefix
+    if prior.state == "awaiting_reporter" and grace_period_elapsed(prior.waiting_since):
+        return IssueAction(
+            final_state="needs_human",
+            final_verdict=prior.last_verdict or "needs-info",
+            labels_to_add=[f"{p}/needs-human", f"{p}/triaged"],
+            labels_to_remove=[f"{p}/needs-info"],
+            comment_body=(
+                "## Bot - escalating to human\n\n"
+                f"The reporter has not responded within {NEEDS_INFO_GRACE_HOURS} "
+                "hours. Handing this off to a maintainer."
+            ),
+            reason="needs-info grace period elapsed; escalated to human",
+        )
+
+    return IssueAction(
+        final_state=prior.state,
+        final_verdict=prior.last_verdict,
+        reason="input unchanged; no new human activity",
+    )
+
+
+def _waiting_since(action: IssueAction, current: str | None = None) -> str | None:
+    if action.final_state == "awaiting_reporter":
+        return current or _now()
+    return None
+
+
+def _issue_comment_action_name(action: IssueAction) -> str:
+    if action.reason.startswith("needs-info grace period elapsed"):
+        return "issue_escalation"
+    return "issue_comment"
 
 
 async def _run_analyzers(
@@ -196,12 +296,21 @@ async def _run_analyzers(
 
 
 async def _execute(
-    ctx: WorkerContext, issue: Issue, action: IssueAction, comments
+    ctx: WorkerContext,
+    issue: Issue,
+    action: IssueAction,
+    activities: list[Activity],
+    *,
+    input_fingerprint: str,
+    touch_processed_at: bool = True,
+    waiting_since: str | None = None,
 ) -> bool:
     project_name = ctx.project.config.name
     owner, repo = ctx.project.config.owner, ctx.project.config.repo_name
 
     mutated = False
+    last_outbound_key: str | None = None
+    outbound_error: str | None = None
 
     for name in action.labels_to_remove:
         try:
@@ -215,40 +324,46 @@ async def _execute(
         except GitHubError as e:
             logger.warning("add_labels failed on issue #%s: %s", issue.number, e)
 
-    posted_comment_id: int | None = None
     if action.comment_body:
         try:
-            posted = await ctx.gh.add_issue_comment(
-                owner, repo, issue.number, action.comment_body
+            _, posted, last_outbound_key = await post_issue_comment_once(
+                ctx,
+                item_type="issue",
+                item_number=issue.number,
+                body=action.comment_body,
+                action=_issue_comment_action_name(action),
+                input_fingerprint=input_fingerprint,
+                activities=activities,
             )
-            posted_comment_id = posted.get("id") if isinstance(posted, dict) else None
-            mutated = True
-            await ctx.repo.record_action(
-                ctx.run_id, project_name, "issue", issue.number,
-                "comment", {"len": len(action.comment_body)},
-            )
+            mutated = mutated or posted
         except GitHubError as e:
             logger.warning("add_issue_comment failed: %s", e)
+            outbound_error = f"add_issue_comment failed: {e}"
 
-    # Use the bot's own just-posted comment as the cutoff so the next tick's
-    # pre-gate doesn't see it as "new human activity" and doesn't re-post.
-    last_comment_id = (
-        posted_comment_id
-        if posted_comment_id is not None
-        else (comments[-1].id if comments else None)
+    next_waiting_since = (
+        waiting_since
+        if waiting_since is not None
+        else _waiting_since(action)
     )
+    if outbound_error:
+        next_waiting_since = None
     await ctx.repo.update_after_decision(
         project_name, "issue", issue.number,
-        new_state=action.final_state,
+        new_state="error" if outbound_error else action.final_state,
         last_sha=None,
-        last_reviewed_comment_id=last_comment_id,
         last_verdict=action.final_verdict,
-        last_action=action.reason or "noop",
+        last_action=outbound_error or action.reason or "noop",
+        last_input_fingerprint=input_fingerprint,
+        last_activity_cursor_json=activity_cursor_json(activities),
+        waiting_since=next_waiting_since,
+        last_outbound_key=last_outbound_key,
+        touch_processed_at=touch_processed_at,
     )
     await ctx.bus.emit(
         ItemFinished(
             project=project_name, item_type="issue", number=issue.number,
-            verdict=action.final_verdict, action=action.reason or "noop",
+            verdict=action.final_verdict,
+            action=outbound_error or action.reason or "noop",
         )
     )
     return mutated

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import fnmatch
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from ..analyzers.merger import MergedPRReport
@@ -11,7 +10,6 @@ from ..github.models import CheckRun, IssueComment, PullRequest, WorkflowRun
 from ..projects import ProjectConfig
 from ..state.repository import ItemRecord, ItemState
 from ..workspace.secrets import SecretFinding
-from ._grace import NEEDS_INFO_GRACE_HOURS, grace_period_elapsed
 
 # ---------- typed action ----------
 
@@ -178,12 +176,6 @@ def _summarize_failed_checks(check_runs: list[CheckRun]) -> str:
     return "\n".join(lines)
 
 
-def _new_non_bot_comments(
-    comments: Iterable[IssueComment], bot_login: str
-) -> list[IssueComment]:
-    return [c for c in comments if c.user.login.lower() != bot_login.lower()]
-
-
 # ---------- pre-analysis gate ----------
 
 def pre_analysis_gate(
@@ -197,7 +189,7 @@ def pre_analysis_gate(
     # 1. manual skip
     if has_label(ctx.pr, label(p, "skip")):
         return PRAction(
-            final_state="done",
+            final_state="skipped",
             final_verdict=None,
             reason="manual skip label present",
         )
@@ -205,52 +197,15 @@ def pre_analysis_gate(
     # 2. draft
     if ctx.pr.draft:
         return PRAction(
-            final_state="done",
+            final_state="skipped",
             final_verdict=None,
             labels_to_add=[label(p, "draft")],
             reason="PR is draft",
         )
 
-    # 3. unchanged: same SHA + no new non-bot comments since last review.
-    # Skip this short-circuit when the prior tick errored — we want to
-    # retry, not silently inherit the failure state forever.
-    if (
-        ctx.prior
-        and ctx.prior.last_sha == ctx.pr.head.sha
-        and ctx.prior.state not in ("error", "running")
-    ):
-        new_human = _new_non_bot_comments(ctx.new_comments_since_last, bot_login)
-        if not new_human:
-            # Awaiting author response on a needs-info ping: escalate to a
-            # human after the grace period elapses, otherwise stay quiet.
-            if (
-                ctx.prior.last_verdict == "needs-info"
-                and ctx.prior.state == "done"
-                and has_label(ctx.pr, label(p, "needs-info"))
-                and grace_period_elapsed(ctx.prior.last_reviewed_at)
-            ):
-                return PRAction(
-                    final_state="done",
-                    final_verdict="needs-info",
-                    labels_to_add=[label(p, "needs-human"), *fork_labels],
-                    labels_to_remove=[
-                        label(p, "needs-info"),
-                        label(p, "auto-merged"),
-                    ],
-                    comment_body=(
-                        "## Bot — escalating to human\n\n"
-                        f"No response from the author and no new commits "
-                        f"in {NEEDS_INFO_GRACE_HOURS} hours since the bot "
-                        "asked for clarification. Handing this off to a "
-                        "maintainer for review."
-                    ),
-                    reason="needs-info grace period elapsed; escalated to human",
-                )
-            return PRAction(
-                final_state=ctx.prior.state,
-                final_verdict=ctx.prior.last_verdict,
-                reason="head SHA unchanged and no new human comments",
-            )
+    # 3. unchanged-input short-circuit and awaiting-author grace handling live
+    # in the worker fingerprint state machine. This function only decides what
+    # to do for a genuinely new input.
 
     # 4. fork visibility (analysis still runs; only auto-merge is gated;
     #    `fork_labels` is computed at top of function so earlier branches
@@ -262,7 +217,7 @@ def pre_analysis_gate(
 
         body = summarize_findings(ctx.secrets_findings)
         return PRAction(
-            final_state="done",
+            final_state="needs_human",
             final_verdict=None,
             labels_to_add=[
                 label(p, "secrets-detected"),
@@ -281,7 +236,7 @@ def pre_analysis_gate(
         approves = [r.id for r in ctx.workflow_runs if r.status == "waiting"]
         if approves and ctx.is_first_time_contributor:
             return PRAction(
-                final_state="awaiting-tests",
+                final_state="awaiting_tests",
                 final_verdict=None,
                 labels_to_add=[label(p, "awaiting-tests"), *fork_labels],
                 approve_workflow_runs=approves,
@@ -290,7 +245,7 @@ def pre_analysis_gate(
         # No checks at all and we have a configured workflow_dispatch trigger.
         if ctx.project.triggers_workflow_dispatch:
             return PRAction(
-                final_state="awaiting-tests",
+                final_state="awaiting_tests",
                 final_verdict=None,
                 labels_to_add=[label(p, "awaiting-tests"), *fork_labels],
                 trigger_dispatch=TriggerDispatchSpec(
@@ -302,7 +257,7 @@ def pre_analysis_gate(
             )
         # No way to trigger: just wait.
         return PRAction(
-            final_state="awaiting-tests",
+            final_state="awaiting_tests",
             final_verdict=None,
             labels_to_add=[label(p, "awaiting-tests"), *fork_labels],
             reason="no checks for head SHA; waiting",
@@ -310,7 +265,7 @@ def pre_analysis_gate(
 
     if state == "pending":
         return PRAction(
-            final_state="awaiting-tests",
+            final_state="awaiting_tests",
             final_verdict=None,
             labels_to_add=[label(p, "awaiting-tests"), *fork_labels],
             labels_to_remove=[label(p, "tests-failed")],
@@ -319,7 +274,7 @@ def pre_analysis_gate(
 
     if state == "failed":
         return PRAction(
-            final_state="tests-failed",
+            final_state="tests_failed",
             final_verdict=None,
             labels_to_add=[label(p, "tests-failed"), *fork_labels],
             labels_to_remove=[label(p, "awaiting-tests")],
@@ -331,7 +286,7 @@ def pre_analysis_gate(
     ms = (ctx.pr.mergeable_state or "").lower()
     if ms in ("dirty", "behind"):
         return PRAction(
-            final_state="done",
+            final_state="needs_human",
             final_verdict=None,
             labels_to_add=[label(p, "conflict"), *fork_labels],
             labels_to_remove=[label(p, "auto-merged"), label(p, "awaiting-tests")],
@@ -344,7 +299,7 @@ def pre_analysis_gate(
         )
     if ms == "blocked":
         return PRAction(
-            final_state="done",
+            final_state="needs_human",
             final_verdict=None,
             labels_to_add=[label(p, "needs-human"), *fork_labels],
             reason="branch protection blocking; bot will not bypass",
@@ -390,13 +345,12 @@ def decide_after_analysis(ctx: PRPostAnalysisCtx) -> PRAction:
                 "PR is awaiting the author's response to a previous bot question."
             )
             return PRAction(
-                final_state="done",
+                final_state="needs_human",
                 final_verdict="needs-info",
                 labels_to_add=[label(p, "needs-human"), *fork_labels],
-                labels_to_remove=[label(p, "auto-merged")],
-                comment_body=(
-                    "## Bot — awaiting author response\n\n"
-                    + summary.strip()
+                labels_to_remove=[label(p, "needs-info"), label(p, "auto-merged")],
+                review=ReviewSpec(
+                    body="## Bot — awaiting author response\n\n" + summary.strip()
                 ),
                 reason="needs-info but bot already asked; escalating to human",
             )
@@ -404,11 +358,11 @@ def decide_after_analysis(ctx: PRPostAnalysisCtx) -> PRAction:
             f"- {q}" for q in questions
         )
         return PRAction(
-            final_state="done",
+            final_state="awaiting_author",
             final_verdict=verdict,
             labels_to_add=[label(p, "needs-info"), *fork_labels],
             labels_to_remove=[label(p, "auto-merged")],
-            comment_body=body,
+            review=ReviewSpec(body=body),
             reason="analyzer asked for more info",
         )
 
@@ -417,7 +371,7 @@ def decide_after_analysis(ctx: PRPostAnalysisCtx) -> PRAction:
     # Forced needs-human conditions: divergence escalation OR codeowners hit.
     if merged.divergence_escalated or ctx.has_codeowners_match:
         return PRAction(
-            final_state="done",
+            final_state="needs_human",
             final_verdict=verdict,
             labels_to_add=[risk_label, label(p, "needs-human"), *fork_labels],
             labels_to_remove=[label(p, "auto-merged")],
@@ -431,7 +385,7 @@ def decide_after_analysis(ctx: PRPostAnalysisCtx) -> PRAction:
     # medium/high → human review
     if verdict in ("medium", "high"):
         return PRAction(
-            final_state="done",
+            final_state="needs_human",
             final_verdict=verdict,
             labels_to_add=[risk_label, label(p, "needs-human"), *fork_labels],
             labels_to_remove=[label(p, "auto-merged")],
@@ -448,7 +402,7 @@ def decide_after_analysis(ctx: PRPostAnalysisCtx) -> PRAction:
 
     if auto_merge_allowed and not ctx.dry_run:
         return PRAction(
-            final_state="done",
+            final_state="merged",
             final_verdict=verdict,
             labels_to_add=[risk_label, label(p, "auto-merged")],
             labels_to_remove=[
@@ -456,7 +410,7 @@ def decide_after_analysis(ctx: PRPostAnalysisCtx) -> PRAction:
                 label(p, "needs-info"),
                 label(p, "awaiting-tests"),
             ],
-            comment_body=_render_summary_comment(merged),
+            review=ReviewSpec(body=_render_summary_comment(merged), event="COMMENT"),
             merge=True,
             merge_method=ctx.project.merge_method,
             reason=f"auto-merge: {verdict}",
@@ -465,20 +419,20 @@ def decide_after_analysis(ctx: PRPostAnalysisCtx) -> PRAction:
     # auto-merge would have happened but dry-run (or fork without override).
     if auto_merge_allowed and ctx.dry_run:
         return PRAction(
-            final_state="done",
+            final_state="reviewed",
             final_verdict=verdict,
             labels_to_add=[risk_label, label(p, "dryrun-would-merge")],
-            comment_body=_render_dryrun_comment(merged),
+            review=ReviewSpec(body=_render_dryrun_comment(merged), event="COMMENT"),
             reason=f"dry-run; would have auto-merged ({verdict})",
         )
 
     # Verdict says low/trivial but auto_merge disabled or fork blocks: just label + comment.
     return PRAction(
-        final_state="done",
+        final_state="reviewed",
         final_verdict=verdict,
         labels_to_add=[risk_label, *fork_labels],
         labels_to_remove=[label(p, "needs-human")],
-        comment_body=_render_summary_comment(merged),
+        review=ReviewSpec(body=_render_summary_comment(merged), event="COMMENT"),
         reason=(
             f"risk={verdict}; auto-merge not allowed by config"
             + (" (fork)" if ctx.is_fork and not ctx.project.allow_fork_automerge else "")

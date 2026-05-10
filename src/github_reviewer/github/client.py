@@ -4,13 +4,22 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
 
 from .auth import GitHubAuth
-from .models import CheckRun, Issue, IssueComment, PullRequest, WorkflowRun
+from .models import (
+    CheckRun,
+    Issue,
+    IssueComment,
+    PullRequest,
+    PullRequestReview,
+    PullRequestReviewComment,
+    WorkflowRun,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +86,7 @@ class GitHubClient:
             # Primary rate limit
             if resp.status_code == 403 and resp.headers.get("X-RateLimit-Remaining") == "0":
                 reset = int(resp.headers.get("X-RateLimit-Reset", "0"))
-                now = int(asyncio.get_event_loop().time())  # monotonic, only for backoff
+                now = int(time.time())
                 wait = max(60, reset - now if reset else 60)
                 logger.warning("GitHub primary rate-limit; sleeping %ss", wait)
                 await asyncio.sleep(min(wait, 900))
@@ -217,6 +226,26 @@ class GitHubClient:
             "POST", f"/repos/{owner}/{repo}/pulls/{number}/reviews", json=payload
         )
         return resp.json()
+
+    async def list_pr_reviews(
+        self, owner: str, repo: str, number: int
+    ) -> list[PullRequestReview]:
+        out: list[PullRequestReview] = []
+        async for entry in self._paginate(
+            f"/repos/{owner}/{repo}/pulls/{number}/reviews"
+        ):
+            out.append(PullRequestReview.model_validate(entry))
+        return out
+
+    async def list_pr_review_comments(
+        self, owner: str, repo: str, number: int
+    ) -> list[PullRequestReviewComment]:
+        out: list[PullRequestReviewComment] = []
+        async for entry in self._paginate(
+            f"/repos/{owner}/{repo}/pulls/{number}/comments"
+        ):
+            out.append(PullRequestReviewComment.model_validate(entry))
+        return out
 
     # ---------- Issues + comments ----------
 

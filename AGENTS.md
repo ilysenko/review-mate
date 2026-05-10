@@ -55,6 +55,12 @@ supercronic ── cron ──> python -m github_reviewer run --mode={full|fastt
    workers/pr_worker.process_pr                  workers/issue_worker.process_issue
             │                                                     │
             ▼                                                     ▼
+   normalize GitHub activity + parse hidden markers
+            │
+            ▼
+   compute input fingerprint ──(same fingerprint: no-op or grace escalation)
+            │
+            ▼
    pre-analysis gate ──(may short-circuit:                pre-analysis gate
                         draft / fork / CI red /
                         secrets / CODEOWNERS / …)
@@ -78,11 +84,14 @@ supercronic ── cron ──> python -m github_reviewer run --mode={full|fastt
    decisions/pr.decide_after_analysis  →  PRAction
             │
             ▼
+   outbox_actions idempotency guard
+            │
+            ▼
    pr_worker executes the action against GitHub
    (labels / comment / review / merge / dispatch / approve)
             │
             ▼
-   state/repository persists run + outputs + actions log
+   state/repository persists item state + outbox + outputs + actions log
 ```
 
 The same pattern applies to issues with a reduced ladder (no clone, no diff,
@@ -93,16 +102,23 @@ no merge; only labels/comments).
 - `asyncio.Semaphore(max_parallel_projects)` for projects.
 - Inside each project, `asyncio.Semaphore(max_parallel_items_per_project)`
   for items.
-- A row-level **DB lock** (`processed_items.state == 'running'`) prevents two
+- A row-level **DB lock** (`items.state == 'running'`) prevents two
   ticks from racing on the same item across runs; stale locks reclaim after
   `item_lock_stale_after_s`.
+- Every bot-authored GitHub comment/review carries a hidden
+  `github-reviewer:v1` marker. Human activity is detected by marker absence,
+  not by GitHub login, so the bot can share an account with the operator
+  without ignoring same-account human replies.
+- Outbound comments/reviews go through an SQLite `outbox_actions` table keyed
+  by item + action + input fingerprint; repeated ticks recover existing
+  markers instead of posting duplicates.
 
 ### Modes
 
 - **`full`** — hourly tick: list all open PRs + issues, run analyzers,
   decide, act.
 - **`fasttick`** — 5-minute tick: re-poll only items in
-  `awaiting-tests` / `tests-failed` to react quickly when CI completes.
+  `awaiting_tests` / `tests_failed` to react quickly when CI completes.
   Analyzers don't run unless CI just turned green.
 - **`once`** — one-shot interactive run with a Rich live UI; same logic as
   `full`.
@@ -211,16 +227,17 @@ decision module never calls GitHub.
 
 | File         | Responsibility                                                                                            |
 |--------------|-----------------------------------------------------------------------------------------------------------|
+| `activity.py`| Normalizes issue/PR activity, parses hidden bot markers, computes input fingerprints and idempotency keys. |
 | `auth.py`    | `GitHubAuth` protocol; `PATAuth` for the bot PAT today. Designed so a GitHub App auth can drop in later.  |
 | `client.py`  | Async REST client over `httpx` with rate-limit-aware retry/backoff; counts every call into the budget.   |
-| `models.py`  | Loose Pydantic models (`extra=ignore`) for `PullRequest`, `Issue`, `IssueComment`, `CheckRun`, `WorkflowRun`, etc. |
+| `models.py`  | Loose Pydantic models (`extra=ignore`) for PRs, issues, comments, reviews, checks, workflow runs, etc. |
 
 #### `src/github_reviewer/state/`
 
 | File              | Responsibility                                                                                                |
 |-------------------|---------------------------------------------------------------------------------------------------------------|
-| `db.py`           | `aiosqlite` connection helpers, schema (`runs`, `processed_items`, `analyzer_outputs`, `actions_log`, `budget_ledger`), WAL pragma, version stamp. |
-| `repository.py`   | DAO over the schema: lock acquire/release, item state transitions, run lifecycle, budget ledger writes.       |
+| `db.py`           | `aiosqlite` connection helpers, clean schema (`items`, `item_events`, `outbox_actions`, runs, analyzer outputs, actions log, budget ledger), WAL pragma, version stamp. |
+| `repository.py`   | DAO over the schema: lock acquire/release, item state transitions, outbox writes, run lifecycle, budget ledger writes. |
 
 #### `src/github_reviewer/workspace/`
 
@@ -241,10 +258,12 @@ decision module never calls GitHub.
 
 | File                         | Coverage                                                                  |
 |------------------------------|---------------------------------------------------------------------------|
+| `test_activity_markers.py`   | Hidden marker round-trip, same-login human detection, idempotency keys.   |
 | `test_decisions_pr.py`       | PR decision ladder gates and post-analysis branching.                     |
 | `test_extract_json.py`       | JSON extraction from messy CLI output (fenced + brace-balanced fallback). |
+| `test_fingerprints.py`       | Input fingerprint stability around bot-owned labels.                      |
 | `test_merger.py`             | Codex/Claude reconciliation + divergence escalation.                      |
-| `test_repository_lock.py`    | DB-level item lock acquire / stale reclaim.                               |
+| `test_repository_lock.py`    | DB-level item lock acquire / stale reclaim + outbox retry.                |
 
 Run: `make test` (= `uv run pytest tests/unit -q`).
 
@@ -268,7 +287,7 @@ Run: `make test` (= `uv run pytest tests/unit -q`).
 
 ```
 github-reviewer run --mode=full        # full hourly tick
-github-reviewer run --mode=fasttick    # cheap re-poll of awaiting-tests items
+github-reviewer run --mode=fasttick    # cheap re-poll of awaiting_tests items
 github-reviewer run --mode=once        # one-shot, Rich live UI
 github-reviewer run --dry-run          # force-override config dry_run
 github-reviewer status                 # print SQLite summary tables
@@ -338,17 +357,19 @@ github-reviewer/
 │       │
 │       ├── workers/                             — execute decisions against GitHub
 │       │   ├── context.py                       — WorkerContext dataclass (handles to settings, repo, gh, analyzers, bus)
+│       │   ├── outbound.py                      — idempotent comment/review posting via hidden markers + outbox
 │       │   ├── pr_worker.py                     — end-to-end PR processing (lock, clone, analyze, decide, act, persist)
 │       │   └── issue_worker.py                  — end-to-end issue processing
 │       │
 │       ├── github/
+│       │   ├── activity.py                      — activity normalization, hidden marker parsing, fingerprints, idempotency keys
 │       │   ├── auth.py                          — GitHubAuth protocol; PATAuth for the bot PAT
 │       │   ├── client.py                        — async httpx REST client with rate-limit backoff + budget call counter
-│       │   └── models.py                        — Pydantic projections of GitHub API JSON (PR, Issue, CheckRun, WorkflowRun…)
+│       │   └── models.py                        — Pydantic projections of GitHub API JSON (PR, Issue, CheckRun, WorkflowRun, reviews…)
 │       │
 │       ├── state/
-│       │   ├── db.py                            — aiosqlite schema + WAL init
-│       │   └── repository.py                    — DAO: locks, item state, runs, analyzer outputs, actions log, budget ledger
+│       │   ├── db.py                            — clean aiosqlite schema + WAL init
+│       │   └── repository.py                    — DAO: locks, item state, outbox, runs, analyzer outputs, actions log, budget ledger
 │       │
 │       ├── workspace/
 │       │   ├── cloner.py                        — per-PR ephemeral `--shared --reference` clones with LRU eviction (5 GiB)

@@ -15,7 +15,7 @@ from .budget import Budget
 from .github.auth import PATAuth
 from .github.client import GitHubClient
 from .projects import LoadedProject, load_all_projects
-from .settings import Settings, GlobalConfig
+from .settings import GlobalConfig, Settings
 from .state.db import init_db
 from .state.repository import Repository
 from .ui.display import select_display
@@ -244,9 +244,9 @@ async def _process_project(
     owner, repo_name = loaded.config.owner, loaded.config.repo_name
 
     if mode == "fasttick":
-        # Re-poll items previously left in awaiting-tests / tests-failed only.
+        # Re-poll items previously left in awaiting_tests / tests_failed only.
         prs_meta = await repo.items_in_states(
-            project_name, "pr", ["awaiting-tests", "tests-failed"]
+            project_name, "pr", ["awaiting_tests", "tests_failed"]
         )
         prs = []
         for r in prs_meta:

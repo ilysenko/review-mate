@@ -10,7 +10,7 @@ Hourly-cron auto-reviewer for GitHub Pull Requests and Issues. Each tick:
 6. Auto-merges trivial/low-risk PRs (when allowed). Otherwise labels and posts an English review.
 7. For issues: triages, asks reporter for missing info, or labels `needs-human` with a maintainer summary.
 
-State is in SQLite at `data/reviewer.db`. Labels mirror state on the issue/PR for human visibility.
+State is in SQLite at `data/reviewer.db`. Labels mirror state on the issue/PR for human visibility. Bot comments/reviews include hidden `github-reviewer:v1` markers and are published through an idempotent outbox so repeated runs do not post duplicates.
 
 ## Authentication: Claude Pro + Codex Pro (no API keys)
 
@@ -55,7 +55,7 @@ make run-once
 ## Commands
 
 - `github-reviewer run --mode=full` — full hourly tick (analyzers run).
-- `github-reviewer run --mode=fasttick` — only items in `awaiting-tests`/`tests-triggered` (cheap, no analyzers unless CI completed).
+- `github-reviewer run --mode=fasttick` — only PRs in `awaiting_tests`/`tests_failed` (cheap, no analyzers unless CI completed).
 - `github-reviewer run --mode=once` — one-shot interactive run with Rich live UI.
 - `github-reviewer status` — print a summary table of items in SQLite.
 - `github-reviewer ensure-labels` — create canonical labels in every configured repo.

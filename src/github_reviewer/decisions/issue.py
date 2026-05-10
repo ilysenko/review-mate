@@ -8,7 +8,6 @@ from ..analyzers.merger import MergedIssueReport
 from ..github.models import Issue, IssueComment
 from ..projects import ProjectConfig
 from ..state.repository import ItemRecord, ItemState
-from ._grace import NEEDS_INFO_GRACE_HOURS, grace_period_elapsed
 
 
 @dataclass
@@ -52,73 +51,13 @@ def pre_analysis_gate(ctx: IssueDecisionCtx) -> IssueAction | None:
 
     if has_label(ctx.issue, label(p, "skip")):
         return IssueAction(
-            final_state="done",
+            final_state="skipped",
             final_verdict=None,
             reason="manual skip label present",
         )
 
-    # Awaiting reporter response: silent wait within grace period, then
-    # auto-escalate to needs-human without spending tokens on re-analysis.
-    if (
-        ctx.prior is not None
-        and ctx.prior.last_verdict == "needs-info"
-        and ctx.prior.state == "done"
-        and has_label(ctx.issue, label(p, "needs-info"))
-    ):
-        cutoff = ctx.prior.last_reviewed_comment_id or 0
-        new_human = [
-            c
-            for c in ctx.comments
-            if c.user.login.lower() != ctx.bot_login.lower() and c.id > cutoff
-        ]
-        if not new_human:
-            if grace_period_elapsed(ctx.prior.last_reviewed_at):
-                return IssueAction(
-                    final_state="done",
-                    final_verdict="needs-info",
-                    labels_to_add=[
-                        label(p, "needs-human"),
-                        label(p, "triaged"),
-                    ],
-                    labels_to_remove=[label(p, "needs-info")],
-                    comment_body=(
-                        "## Bot — escalating to human\n\n"
-                        f"The reporter has not responded within "
-                        f"{NEEDS_INFO_GRACE_HOURS} hours. Handing this off "
-                        "to a maintainer."
-                    ),
-                    reason="needs-info grace period elapsed; escalated to human",
-                )
-            return IssueAction(
-                final_state="done",
-                final_verdict="needs-info",
-                reason="awaiting reporter response; within grace period",
-            )
-        # else: human replied — fall through to full analysis.
-
-    if (
-        ctx.prior is not None
-        and has_label(ctx.issue, label(p, "triaged"))
-        and ctx.prior.state == "done"
-    ):
-        # Robust short-circuit: do not require exact match of the latest
-        # comment id. We only care whether there are new HUMAN comments
-        # above the cutoff. This survives:
-        #   * legacy DB rows where last_reviewed_comment_id = NULL,
-        #   * a maintainer deleting the bot's previous comment,
-        #   * any benign comment churn that doesn't include a human reply.
-        cutoff = ctx.prior.last_reviewed_comment_id or 0
-        new_human = [
-            c
-            for c in ctx.comments
-            if c.user.login.lower() != ctx.bot_login.lower() and c.id > cutoff
-        ]
-        if not new_human:
-            return IssueAction(
-                final_state="done",
-                final_verdict=ctx.prior.last_verdict,
-                reason="already triaged; no new human comments",
-            )
+    # Awaiting-reporter and already-answered short-circuits live in the worker's
+    # marker/fingerprint state machine.
     return None
 
 
@@ -188,7 +127,7 @@ def decide_after_analysis(ctx: IssueDecisionCtx) -> IssueAction:
 
     if primary.duplicate_of:
         return IssueAction(
-            final_state="done",
+            final_state="needs_human",
             final_verdict=primary.action,
             labels_to_add=[
                 label(p, "duplicate-suspect"),
@@ -208,7 +147,7 @@ def decide_after_analysis(ctx: IssueDecisionCtx) -> IssueAction:
 
     if ctx.merged.divergence_escalated:
         return IssueAction(
-            final_state="done",
+            final_state="needs_human",
             final_verdict="needs-human",
             labels_to_add=[label(p, "needs-human"), *base_labels],
             comment_body=_render_triage_comment(
@@ -226,7 +165,7 @@ def decide_after_analysis(ctx: IssueDecisionCtx) -> IssueAction:
             # cases — already saw its own prior question unanswered. Either
             # way, escalate to a human rather than posting a generic comment.
             return IssueAction(
-                final_state="done",
+                final_state="needs_human",
                 final_verdict="needs-info",
                 labels_to_add=[
                     label(p, "needs-human"),
@@ -256,7 +195,7 @@ def decide_after_analysis(ctx: IssueDecisionCtx) -> IssueAction:
         if footer:
             body += "\n\n" + footer
         return IssueAction(
-            final_state="done",
+            final_state="awaiting_reporter",
             final_verdict=primary.action,
             labels_to_add=[label(p, "needs-info"), *base_labels],
             comment_body=body,
@@ -265,7 +204,7 @@ def decide_after_analysis(ctx: IssueDecisionCtx) -> IssueAction:
 
     if primary.action == "needs-human":
         return IssueAction(
-            final_state="done",
+            final_state="needs_human",
             final_verdict=primary.action,
             labels_to_add=[
                 label(p, "needs-human"),
@@ -285,7 +224,7 @@ def decide_after_analysis(ctx: IssueDecisionCtx) -> IssueAction:
     if footer:
         body += "\n\n---\n\n" + footer
     return IssueAction(
-        final_state="done",
+        final_state="answered",
         final_verdict=primary.action,
         labels_to_add=[label(p, "triaged"), *base_labels],
         comment_body=body,

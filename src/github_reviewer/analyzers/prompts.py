@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from string import Template
 
+from ..github.activity import Activity
 from ..github.models import Issue, IssueComment, PullRequest
 
 REQUIRED_PR_JSON = """
@@ -64,7 +65,7 @@ issue, so make them readable:
 
 - Multi-paragraph Markdown. Separate paragraphs with `\\n\\n` (two newlines).
 - Lead with one short paragraph (≤ 3 sentences) framing the problem.
-- Then a `**What the reporter is saying**` block (1–2 sentences).
+- Then a `**What the reporter is saying**` block (1-2 sentences).
 - Then a `**Where the bug likely lives**` paragraph or bullet list with
   inline code refs to files / functions when you can identify them.
 - Then a `**Suggested next step for the maintainer**` paragraph.
@@ -93,6 +94,20 @@ def _render_comments_block(
     rendered = "\n\n".join(
         f"**{c.user.login} ({c.created_at:%Y-%m-%d}):**\n{c.body or ''}"
         for c in tail
+    )
+    return rendered, bot_already_asked
+
+
+def _render_activity_block(activities: list[Activity]) -> tuple[str, bool]:
+    """Render recent normalized GitHub activity + whether marked bot activity exists."""
+
+    if not activities:
+        return "_(none)_", False
+    tail = activities[-15:]
+    bot_already_asked = any(a.is_bot for a in tail)
+    rendered = "\n\n".join(
+        f"**{a.author_login} ({a.surface}, {a.created_at:%Y-%m-%d}):**\n{a.body}"
+        for a in tail
     )
     return rendered, bot_already_asked
 
@@ -143,6 +158,7 @@ def render_pr_prompt(
     diff_excerpt: str,
     comments: list[IssueComment],
     bot_login: str,
+    activities: list[Activity] | None = None,
 ) -> str:
     body = Template(template).safe_substitute(
         repo=repo_full,
@@ -154,9 +170,12 @@ def render_pr_prompt(
         base_branch=pr.base.ref,
         head_branch=pr.head.ref,
     )
-    rendered_comments, bot_already_asked = _render_comments_block(
-        comments, bot_login
-    )
+    if activities is not None:
+        rendered_comments, bot_already_asked = _render_activity_block(activities)
+    else:
+        rendered_comments, bot_already_asked = _render_comments_block(
+            comments, bot_login
+        )
     parts = [
         body,
         "---",
@@ -168,7 +187,7 @@ def render_pr_prompt(
         diff_excerpt,
         "```",
         "---",
-        "## Existing PR comments (most recent 10)",
+        "## Existing PR activity (most recent 15)",
         rendered_comments,
     ]
     if bot_already_asked:
@@ -184,6 +203,7 @@ def render_issue_prompt(
     repo_full: str,
     comments: list[IssueComment],
     bot_login: str,
+    activities: list[Activity] | None = None,
 ) -> str:
     body = Template(template).safe_substitute(
         repo=repo_full,
@@ -192,13 +212,16 @@ def render_issue_prompt(
         issue_body=issue.body or "",
         issue_author=issue.user.login,
     )
-    rendered_comments, bot_already_asked = _render_comments_block(
-        comments, bot_login
-    )
+    if activities is not None:
+        rendered_comments, bot_already_asked = _render_activity_block(activities)
+    else:
+        rendered_comments, bot_already_asked = _render_comments_block(
+            comments, bot_login
+        )
     parts = [
         body,
         "---",
-        "## Existing comments (most recent 10)",
+        "## Existing issue activity (most recent 15)",
         rendered_comments,
     ]
     if bot_already_asked:

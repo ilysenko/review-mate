@@ -81,6 +81,27 @@ class IssueComment(_Loose):
     updated_at: datetime
 
 
+class PullRequestReview(_Loose):
+    id: int
+    user: User
+    body: str | None = None
+    state: str
+    submitted_at: datetime | None = None
+    commit_id: str | None = None
+
+
+class PullRequestReviewComment(_Loose):
+    id: int
+    user: User
+    body: str | None = None
+    created_at: datetime
+    updated_at: datetime
+    path: str | None = None
+    line: int | None = None
+    original_line: int | None = None
+    commit_id: str | None = None
+
+
 class CheckRun(_Loose):
     id: int
     name: str

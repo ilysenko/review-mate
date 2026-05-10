@@ -273,7 +273,7 @@ class RunState:
                         action=ev.action,
                     )
                 )
-                if ev.action == "error":
+                if ev.action == "error" or " failed:" in ev.action:
                     self.errors += 1
                 sym = "PR" if ev.item_type == "pr" else "I"
                 self._log(

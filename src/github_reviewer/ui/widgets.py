@@ -51,6 +51,17 @@ def _fmt_duration(seconds: float) -> str:
     return f"{h}h{m:02d}m"
 
 
+def _fmt_countdown(seconds: float) -> str:
+    if seconds <= 0:
+        return "now"
+    whole = int(seconds + 0.999)
+    m, s = divmod(whole, 60)
+    if m < 60:
+        return f"{m:02d}m{s:02d}s"
+    h, m = divmod(m, 60)
+    return f"{h}h{m:02d}m{s:02d}s"
+
+
 def _project_status_icon(p: ProjectUIState) -> Text:
     if p.status == "queued":
         return Text("⏸", style="dim")
@@ -82,6 +93,9 @@ def render_header(state: RunState) -> Panel:
     line.append(f"  •  mode={state.mode}", style="dim")
     line.append(f"  •  elapsed {_fmt_duration(elapsed)}", style="dim")
     line.append(f"  •  time {fmt_clock(include_tz=True)}", style="dim")
+    if state.next_run_at is not None:
+        remaining = state.next_run_at - (state.countdown_now or time.time())
+        line.append(f"  •  next run in {_fmt_countdown(remaining)}", style="cyan")
     line.append(f"  •  items {state.items_processed}", style="white")
     if state.errors:
         line.append(f"  •  errors {state.errors}", style="red")

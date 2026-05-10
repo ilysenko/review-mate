@@ -11,8 +11,11 @@ from github_reviewer.ui.events import (
     ProjectStarted,
     RunStarted,
     RunState,
+    WatchSleepFinished,
+    WatchSleepStarted,
+    WatchSleepTick,
 )
-from github_reviewer.ui.widgets import render_activity_panel, render_projects_table
+from github_reviewer.ui.widgets import render_activity_panel, render_header, render_projects_table
 
 
 def test_comment_gate_state_is_visible_without_debug_log() -> None:
@@ -184,6 +187,36 @@ def test_activity_panel_groups_pull_requests_before_issues() -> None:
     assert text.index("Active pull requests") < text.index("Active issues")
     assert text.index("Recent PR decisions") < text.index("Recent issue decisions")
     assert text.index("PR#7") < text.index("I#13")
+
+
+def test_header_shows_watch_countdown_during_sleep() -> None:
+    state = RunState()
+    state.apply(RunStarted(mode="watch", started_at=1000))
+    state.apply(WatchSleepStarted(next_run_at=1065, interval_s=65))
+    state.apply(WatchSleepTick(now=1002))
+
+    text = _render_text(render_header(state))
+
+    assert state.next_run_at == 1065
+    assert state.watch_interval_s == 65
+    assert "next run in 01m03s" in text
+
+
+def test_run_started_and_sleep_finished_clear_watch_countdown() -> None:
+    state = RunState()
+    state.apply(RunStarted(mode="watch", started_at=1000))
+    state.apply(WatchSleepStarted(next_run_at=1065, interval_s=65))
+    state.apply(WatchSleepFinished())
+
+    assert state.next_run_at is None
+    assert state.watch_interval_s is None
+    assert "next run in" not in _render_text(render_header(state))
+
+    state.apply(WatchSleepStarted(next_run_at=2065, interval_s=65))
+    state.apply(RunStarted(mode="watch", started_at=2000))
+
+    assert state.next_run_at is None
+    assert state.watch_interval_s is None
 
 
 def _render_text(renderable: object) -> str:

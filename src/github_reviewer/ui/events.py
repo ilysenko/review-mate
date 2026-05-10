@@ -114,6 +114,22 @@ class BudgetUpdated:
     tokens_max: int
 
 
+@dataclass(frozen=True)
+class WatchSleepStarted:
+    next_run_at: float
+    interval_s: int
+
+
+@dataclass(frozen=True)
+class WatchSleepTick:
+    now: float
+
+
+@dataclass(frozen=True)
+class WatchSleepFinished:
+    pass
+
+
 Event = (
     RunStarted
     | RunFinished
@@ -128,6 +144,9 @@ Event = (
     | ItemFinished
     | LogLine
     | BudgetUpdated
+    | WatchSleepStarted
+    | WatchSleepTick
+    | WatchSleepFinished
 )
 
 
@@ -210,6 +229,9 @@ class RunState:
         self.budget = BudgetUpdated(0, 0, 0, 0)
         self.errors: int = 0
         self.items_processed: int = 0
+        self.next_run_at: float | None = None
+        self.watch_interval_s: int | None = None
+        self.countdown_now: float = 0.0
 
     def apply(self, ev: Event) -> None:
         with self._lock:
@@ -218,6 +240,9 @@ class RunState:
                 self.started_at = ev.started_at
                 self._log("INFO", f"▶ run started · mode={ev.mode}")
                 self.finished_at = None
+                self.next_run_at = None
+                self.watch_interval_s = None
+                self.countdown_now = ev.started_at
                 self.projects.clear()
                 self.errors = 0
                 self.items_processed = 0
@@ -361,6 +386,16 @@ class RunState:
                 self._log(ev.level, ev.message)
             elif isinstance(ev, BudgetUpdated):
                 self.budget = ev
+            elif isinstance(ev, WatchSleepStarted):
+                self.next_run_at = ev.next_run_at
+                self.watch_interval_s = ev.interval_s
+                self.countdown_now = time.time()
+            elif isinstance(ev, WatchSleepTick):
+                self.countdown_now = ev.now
+            elif isinstance(ev, WatchSleepFinished):
+                self.next_run_at = None
+                self.watch_interval_s = None
+                self.countdown_now = time.time()
 
     def _log(self, level: str, message: str) -> None:
         # Caller already holds _lock when this is invoked from apply().

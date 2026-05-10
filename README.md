@@ -2,51 +2,260 @@
 
 ![GitHub Review Mate live UI](assets/img.png)
 
-GitHub Review Mate is a containerized GitHub bot that reviews open pull requests
-and triages open issues on a schedule. The CLI command is still
-`github-reviewer`. It runs two local agentic CLIs in
-parallel, OpenAI Codex CLI and Claude Code, compares their structured outputs,
-and then leaves useful GitHub-side state: labels, PR reviews, issue replies, and
-optional auto-merge actions.
+**An autonomous teammate for your repositories.** GitHub Review Mate
+watches your open pull requests and issues on a schedule, reads the
+actual code in a fresh checkout, and then *acts* on GitHub — it labels,
+comments, reviews, asks clarifying questions, and (when you let it)
+auto-merges. It is not a chat bot you ping; it just shows up and does
+the first pass for you, tick after tick.
 
-It is built for maintainers who want a steady first-pass reviewer that can:
+**On every pull request, it can:**
 
-- summarize what changed in a PR and recommend the next action;
-- label risk (`trivial`, `low`, `medium`, `high`, `needs-info`);
-- ask authors or reporters for missing information;
-- answer straightforward usage questions from the repository context;
-- avoid duplicate comments across repeated runs;
-- ignore low-signal human comments like "ok", "thanks", or "I'll think about it";
-- keep humans in charge for risky, unclear, forked, or CODEOWNERS-covered PRs.
+- Read the diff *and* the surrounding code, then form a verdict.
+- Label the PR `trivial`, `low`, `medium`, `high`, or `needs-info`.
+- Post a structured review with a summary, risks, and `file:line` citations.
+- Ask the author for clarification when intent or context is missing.
+- Approve and auto-merge trivial / low-risk changes — only if you opt in.
+- Escalate anything risky, divergent between the two analyzers, fork-based,
+  or CODEOWNERS-protected to a human reviewer.
 
-The default mode is safe: `dry_run: true`, no auto-merge, GitHub token removed
-from analyzer subprocesses, secret scanning before PR analysis, and an SQLite
-outbox that prevents repeated comments.
+**On every open issue, it can:**
 
-## How It Works
+- Decide whether it is a bug, a feature request, or a usage question.
+- Answer usage questions itself, citing files inside the repo.
+- Ask the reporter for missing reproduction details when needed.
+- Hand real bugs to maintainers with a plain-English summary and severity.
+- Flag suspected duplicates of other issues it has seen.
 
-Each tick:
+**Across runs, it remembers what happened:**
 
-1. Loads projects from `projects/<name>/project.yaml`.
-2. Fetches open PRs and issues through the GitHub API.
-3. Syncs the bot's GitHub labels if the token has write access.
-4. Prepares a managed reference clone under `data/reference-repos/`.
-5. Normalizes existing GitHub activity and detects previous bot comments by
-   hidden markers.
-6. Classifies new/edited human comments with a cheap Codex/Claude CLI pass so
-   acknowledgements and noise do not trigger full review.
-7. For PRs, creates an ephemeral checkout of the PR head when a review is needed.
-8. Runs Codex CLI and Claude Code in parallel.
-9. Merges their reports. Codex drives the final recommendation; Claude is a
-   second opinion.
-10. Applies labels, posts a PR review or issue comment, and optionally merges.
+- Tracks new commits, comments, labels, reviews, and CI status between ticks.
+- Re-reviews a PR when a new commit lands, or when a new comment carries real
+  signal — but not when it is just "ok" / "thanks" / "I'll think about it".
+  A cheap classifier pass filters that noise before the full reviewer wakes.
+- Recognizes its own previous comments by a hidden marker, so it never
+  posts the same thing twice and same-account humans are still heard.
+- After 48 hours of silence on a `needs-info` item, it politely re-pokes
+  the right person.
 
-Bot-authored comments include a hidden `github-reviewer:v1` marker. That marker
-is the only source of truth for recognizing bot output, which keeps same-account
-human comments from being ignored accidentally.
+Two local agentic CLIs do the analysis in parallel — **OpenAI Codex**
+drives the final action, **Claude Code** is the second opinion. The
+default mode is safe: `dry_run: true`, no auto-merge, `gitleaks` scans
+every diff before it reaches the analyzers, GitHub and LLM tokens are
+scrubbed from analyzer subprocesses, and every outbound action is
+de-duplicated through an SQLite outbox.
 
-Runtime state lives in `data/reviewer.db`. Managed repository clones live in
-`data/reference-repos/`, and temporary PR checkouts live in `data/worktrees/`.
+## What It Does on Each PR / Issue
+
+The bot picks an action from the merged verdict and posts it as a label
+plus a comment/review on GitHub. Every comment carries a hidden
+`github-reviewer:v1` marker so the next tick recognizes its own output.
+
+| Situation                                                                       | Bot action                                                                                  | Driven by                                          |
+|---------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------|----------------------------------------------------|
+| PR verdict `trivial`/`low`, green CI, not a fork, no CODEOWNERS hit             | Labels `autoreview/<band>`, posts approving review, auto-merges if `auto_merge: true`       | `prompts/pr_review.md` + `prompts/risk_assessment.md` |
+| PR verdict `medium`/`high`                                                      | Labels `autoreview/needs-human`, posts review with `summary` and `risks`                    | `prompts/pr_review.md`                              |
+| Codex and Claude disagree by ≥ 2 risk bands                                     | Labels `autoreview/needs-human` with `divergence_escalated` reason                          | `analyzers/merger.py`                               |
+| PR verdict `needs-info`                                                         | Comments the analyzer's questions to the author; 48 h grace before re-poking                | `prompts/pr_review.md`                              |
+| Issue verdict `answered` (usage question)                                       | Posts `suggested_reply` verbatim as an issue comment                                        | `prompts/issue_triage.md`                           |
+| Issue verdict `needs-info`                                                      | Asks the reporter for the missing items listed in `missing_info[]`                          | `prompts/issue_triage.md`                           |
+| Issue verdict `needs-human`                                                     | Labels `autoreview/needs-human`, posts a maintainer-facing summary                          | `prompts/issue_triage.md`                           |
+| New human comment on an open item                                               | Cheap classifier pass decides if it is real signal; "ok"/"thanks" only updates the cursor   | `analyzers/comment_classifier.py`                   |
+
+## What It Ignores by Default
+
+- **Draft PRs** — skipped at the pre-analysis gate.
+- **Items labeled `autoreview/skip`** — manual opt-out per item.
+- **Project dirs starting with `_` or `.`** — `projects/_example` is a
+  template only; nothing in it is ever processed as a live project.
+- **Low-signal comments** — "ok", "thanks", "I'll think about it" do not
+  trigger a re-review; only the activity cursor moves.
+- **Diffs that contain secrets** — `gitleaks` scans the PR checkout
+  before any prompt is built; a positive hit blocks the analyzer call.
+- **Items unchanged since the last tick** — the actionable input
+  fingerprint short-circuits the run, so the bot never re-posts.
+- **Bot output authored under a human's account** — bot comments are
+  detected only by the hidden `github-reviewer:v1` marker, so a human
+  can post under the bot's GitHub account and still be heard.
+
+## What It Never Does Without You
+
+- Never merges while `dry_run: true` (the default in
+  `config/config.example.yaml`).
+- Never auto-merges fork PRs unless you set `allow_fork_automerge: true`
+  on that project.
+- Never auto-merges PRs touching `CODEOWNERS`-covered paths.
+- Never sends `GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_AUTH_TOKEN`,
+  `OPENAI_API_KEY`, or `ANTHROPIC_API_KEY` into Codex/Claude
+  subprocesses — they are scrubbed by `analyzers/base.scrubbed_env`.
+- Never posts the same comment twice — every outbound action goes
+  through an SQLite outbox keyed by item + action + input fingerprint.
+
+## Requirements
+
+- Docker and Docker Compose.
+- A GitHub personal access token for the bot account.
+- Claude Code installed and logged in on the host.
+- OpenAI Codex CLI installed and logged in on the host.
+
+No LLM API keys are needed. The bot reuses your existing Claude Code and
+Codex CLI OAuth sessions, copied into an isolated bot home under
+`./data/bot-home/` by `make sync-auth`.
+
+## Quick Start
+
+1. Create local config files:
+
+```bash
+cp .env.example .env
+cp config/config.example.yaml config/config.yaml
+cp -r projects/_example projects/my-repo
+```
+
+2. Generate a [GitHub token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)
+   with the permissions listed in the [GitHub Token](#github-token)
+   section, then edit `.env`:
+
+```dotenv
+GITHUB_TOKEN=ghp_your_bot_token
+GITHUB_BOT_LOGIN=your-bot-login
+TZ=Europe/Kyiv
+```
+
+`TZ` sets timestamps in the live UI and container logs.
+
+3. Point your project at the right repository:
+
+```yaml
+# projects/my-repo/project.yaml
+repo: https://github.com/your-org/your-repo.git
+default_branch: main
+auto_merge: false
+enabled: true
+```
+
+You do not normally need to edit `docker-compose.yaml`. Repositories are
+cloned automatically into `./data/reference-repos/`.
+
+4. Log in to both CLIs on the host, then copy their OAuth files into the
+   isolated bot home:
+
+```bash
+claude /login
+codex login
+make sync-auth
+```
+
+5. Start the scheduled service:
+
+```bash
+make up
+make logs
+```
+
+## Verify in 60 Seconds
+
+These three commands confirm the install end-to-end without touching
+GitHub state:
+
+```bash
+make auth-doctor   # read-only: CLIs, GitHub token, clone access, label perms
+make run-once      # one interactive tick with the Rich live UI; Ctrl+C exits
+make logs          # follow the scheduled service (after `make up`)
+```
+
+What success looks like:
+
+- `auth-doctor` prints `OK` for every project and every check.
+- `run-once` shows projects fanning out, items processed, and
+  "no actionable change" on subsequent runs against the same items.
+- With `dry_run: true`, the bot writes "would have merged" to the PR
+  thread instead of merging.
+
+## Adding Repositories
+
+```bash
+cp -r projects/_example projects/api
+$EDITOR projects/api/project.yaml
+$EDITOR projects/api/prompts/*.md
+```
+
+Minimal `project.yaml`:
+
+```yaml
+repo: https://github.com/your-org/api.git
+default_branch: main
+auto_merge: false
+enabled: true
+```
+
+`repo` must be a GitHub HTTPS clone URL. Directories whose names start
+with `_` or `.` are ignored, so `projects/_example` is only a template.
+See `projects/_example/project.yaml` for every per-project knob
+(`auto_merge`, `allow_fork_automerge`, `merge_method`,
+`risk_levels_for_automerge`, `triggers_workflow_dispatch`, per-analyzer
+model overrides, and `comment_classifier`).
+
+Rerun rules: a new commit on a PR always triggers review. A comment-only
+update triggers review only when the classifier sees a real answer, new
+technical information, a question for the bot, or an explicit rerun
+request.
+
+## The Five Prompts You Can Edit
+
+The bot's behavior is steered by five Markdown files under
+`projects/<name>/prompts/`. Each is rendered with `string.Template`
+substitution before being fed to Codex and Claude.
+
+| Prompt file              | When it runs                                       | What it controls                                                                                  |
+|--------------------------|----------------------------------------------------|---------------------------------------------------------------------------------------------------|
+| `pr_review.md`           | Every PR that survives the pre-analysis gate       | The verdict (`trivial..high`/`needs-info`), the review body, the cited `path/to/file.py:42` references |
+| `risk_assessment.md`     | Appended to every PR prompt                        | The rubric Codex/Claude use to pick a risk band; edit this to retune what counts as `low` vs `medium` |
+| `issue_triage.md`        | Every open issue on each tick                      | Category, severity, action, and the literal `suggested_reply` text the bot posts                  |
+| `contributor_comment.md` | Tone guide for author-facing comments              | Wording style only; not auto-injected today                                                       |
+| `maintainer_comment.md`  | Tone guide for maintainer-facing comments          | Wording style only; not auto-injected today                                                       |
+
+Variables you can interpolate: `${repo}`, `${pr_number}`, `${pr_title}`,
+`${pr_author}`, `${base_branch}`, `${head_branch}`, `${head_sha}`,
+`${pr_body}`, `${issue_number}`, `${issue_title}`, `${issue_author}`,
+`${issue_body}` (see `src/github_reviewer/analyzers/prompts.py`).
+
+## Common Commands
+
+```bash
+make sync-auth      # copy Claude/Codex OAuth files into ./data/bot-home
+make auth-doctor    # read-only check of CLIs, config, clone access, GitHub reads
+make run-once       # one interactive tick with the Rich live UI
+make watch          # foreground watch loop, Ctrl+C to stop
+make up             # build and start the scheduled service
+make logs           # follow container logs
+make down           # stop the service
+make test           # run unit tests
+make lint           # run ruff
+```
+
+Direct CLI commands inside the container:
+
+```bash
+github-reviewer run --mode=full
+github-reviewer run --mode=fasttick
+github-reviewer run --mode=once
+github-reviewer run --mode=watch --watch-interval=300
+github-reviewer auth-doctor
+github-reviewer ensure-labels    # optional manual label repair
+github-reviewer status
+```
+
+## Modes
+
+The container ships with two scheduled modes plus two interactive ones:
+
+| Mode       | When it runs           | What it does                                                                                       |
+|------------|------------------------|----------------------------------------------------------------------------------------------------|
+| `full`     | Hourly (cron)          | Lists all open PRs + issues, runs analyzers, decides, acts                                         |
+| `fasttick` | Every 5 minutes (cron) | Re-polls only items in `awaiting_tests` / `tests_failed`; analyzers re-run only when CI just turned green |
+| `once`     | Manual                 | One tick with the Rich live UI                                                                     |
+| `watch`    | Manual / foreground    | Loop with the Rich live UI; sleeps `--watch-interval` seconds between ticks                        |
 
 ## Architecture
 
@@ -90,17 +299,22 @@ flowchart TD
     L --> M["Persist state in SQLite"]
 ```
 
-## Requirements
+Runtime state lives in `data/reviewer.db`. Managed repository clones
+live in `data/reference-repos/`, and ephemeral PR checkouts live in
+`data/worktrees/`.
 
-- Docker and Docker Compose.
-- A GitHub personal access token for the bot account.
-- Claude Code installed and logged in on the host.
-- OpenAI Codex CLI installed and logged in on the host.
+## Safety Model
 
-The bot does not need LLM API keys. It uses your existing Claude Code and Codex
-CLI OAuth sessions, copied into an isolated bot home under `./data/bot-home/`.
-The lightweight comment classifier uses those same CLIs with cheaper model
-settings; no OpenAI or Anthropic API key is needed.
+The bot's safety guarantees are described inline in
+[What It Ignores](#what-it-ignores-by-default) and
+[What It Never Does Without You](#what-it-never-does-without-you).
+Two more details worth knowing:
+
+- Every outbound comment/review goes through the SQLite `outbox_actions`
+  table keyed by item + action + input fingerprint, so a restart in the
+  middle of a tick cannot produce a duplicate.
+- `ensure-labels` is optional; normal runs already sync the canonical
+  bot labels at project startup. Use it only to repair labels manually.
 
 ## GitHub Token
 
@@ -126,202 +340,36 @@ The token cannot grant permissions the token owner does not already have. If
 your organization blocks fine-grained tokens, or if the Checks API fails for
 your setup, use a classic PAT with the `repo` scope as the fallback.
 
-GitHub's permission references are here:
+GitHub's permission references:
 [fine-grained PAT permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens),
 [labels](https://docs.github.com/rest/issues/labels),
 [PR reviews](https://docs.github.com/en/rest/pulls/reviews),
 [PR merge](https://docs.github.com/en/rest/pulls/pulls),
-[workflow dispatch](https://docs.github.com/en/rest/actions/workflows), and
+[workflow dispatch](https://docs.github.com/en/rest/actions/workflows),
 [check runs](https://docs.github.com/en/rest/checks/runs).
-
-## Quick Start
-
-1. Create local config files:
-
-```bash
-cp .env.example .env
-cp config/config.example.yaml config/config.yaml
-cp -r projects/_example projects/my-repo
-```
-
-2. Generate a GitHub token with the permissions above, then edit `.env`:
-
-```dotenv
-GITHUB_TOKEN=ghp_your_bot_token
-GITHUB_BOT_LOGIN=your-bot-login
-TZ=Europe/Kyiv
-```
-
-`TZ` controls timestamps in the live UI and container logs; set it to your
-local timezone.
-
-3. Edit `projects/my-repo/project.yaml`:
-
-```yaml
-repo: https://github.com/your-org/your-repo.git
-default_branch: main
-auto_merge: false
-enabled: true
-```
-
-You usually do not need to edit `docker-compose.yaml`. Repositories are cloned
-automatically into `./data/reference-repos/`.
-
-4. Log in to both CLIs on the host, then copy their OAuth files into the bot
-home:
-
-```bash
-claude /login
-codex login
-make sync-auth
-```
-
-5. Run the read-only doctor. It checks Docker CLI auth, config, clone access,
-   and GitHub read permissions for every enabled project:
-
-```bash
-make auth-doctor
-```
-
-6. Run one interactive tick:
-
-```bash
-make run-once
-```
-
-7. Run continuously in the foreground:
-
-```bash
-make watch WATCH_INTERVAL=300
-```
-
-8. Run as the scheduled service:
-
-```bash
-make up
-make logs
-```
-
-## Adding Repositories
-
-Create one directory per repository:
-
-```bash
-cp -r projects/_example projects/api
-$EDITOR projects/api/project.yaml
-$EDITOR projects/api/prompts/*.md
-```
-
-Minimal config:
-
-```yaml
-repo: https://github.com/your-org/api.git
-default_branch: main
-auto_merge: false
-enabled: true
-```
-
-The `repo` value must be a GitHub HTTPS clone URL. The reviewer always manages
-its own local clone under `data/reference-repos/`. Directories whose names start
-with `_` or `.` are ignored, so `projects/_example` is only a template.
-
-Optional comment-classifier override:
-
-```yaml
-comment_classifier:
-  enabled: true
-  primary: codex
-  fallback: claude
-  codex:
-    model: gpt-5.4-mini
-    reasoning_effort: low
-    timeout_s: 60
-  claude:
-    model: claude-sonnet-4-6
-    effort: low
-    timeout_s: 60
-```
-
-For PRs, a new commit still triggers review even if the newest comment is just
-"thanks". A comment-only update triggers review only when the classifier sees a
-real answer, new technical information, a question for the bot, or an explicit
-rerun request.
-
-## Common Commands
-
-```bash
-make sync-auth      # copy Claude/Codex OAuth files into ./data/bot-home
-make auth-doctor    # read-only check of CLIs, config, clone access, GitHub reads
-make run-once       # one interactive tick with the Rich live UI
-make watch          # foreground watch loop, Ctrl+C to stop
-make up             # build and start the scheduled service
-make logs           # follow container logs
-make down           # stop the service
-make test           # run unit tests
-make lint           # run ruff
-```
-
-Direct CLI commands inside the container:
-
-```bash
-github-reviewer run --mode=full
-github-reviewer run --mode=fasttick
-github-reviewer run --mode=once
-github-reviewer run --mode=watch --watch-interval=300
-github-reviewer auth-doctor
-github-reviewer ensure-labels    # optional manual label repair
-github-reviewer status
-```
-
-## Safety Model
-
-- `dry_run: true` is the default in `config/config.yaml`.
-- Fork PRs never auto-merge unless explicitly enabled per project.
-- PRs touching CODEOWNERS-covered paths never auto-merge.
-- Diffs are scanned with gitleaks before being sent to analyzers.
-- `GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_AUTH_TOKEN`, `OPENAI_API_KEY`, and
-  `ANTHROPIC_API_KEY` are removed from analyzer subprocess environments.
-- Every outbound comment/review goes through an SQLite outbox keyed by item,
-  action, and input fingerprint.
-- Existing bot comments are recognized only by the hidden `github-reviewer:v1`
-  marker.
-- `ensure-labels` is optional; normal runs sync canonical labels before
-  processing a project.
-- New human comments affect rerun fingerprints only when the CLI classifier
-  marks them as actionable.
-
-## Auth Doctor Notes
-
-`make auth-doctor` is intentionally read-only. It verifies the paths the bot
-uses for reading repositories, PRs, issues, checks, workflow runs, comments, and
-clone access. It does not post test comments, create PR reviews, dispatch
-workflows, approve workflow runs, or merge a PR, so it reports those write
-permissions as not live-tested.
 
 ## Troubleshooting
 
 ### I changed code, but Docker still runs the old behavior
 
-Use the Make targets. `make up`, `make run-once`, and `make watch` all include
-`--build`, so the image is rebuilt after source changes.
+Use the Make targets. `make up`, `make run-once`, and `make watch` all
+include `--build`, so the image is rebuilt after source changes.
 
 ### Claude or Codex fails in Docker
 
-Run:
-
-```bash
-make auth-doctor
-```
-
-If only the CLI checks fail, log in again on the host and run `make sync-auth`.
-If a repository check fails, fix `GITHUB_TOKEN` access or the matching
-`projects/<name>/project.yaml`.
+Run `make auth-doctor`. It is intentionally read-only: it checks the
+paths the bot uses for reading repositories, PRs, issues, checks,
+workflow runs, comments, and clone access, but it does not post test
+comments, create PR reviews, dispatch workflows, or merge anything. If
+only the CLI checks fail, log in again on the host and run
+`make sync-auth`. If a repository check fails, fix `GITHUB_TOKEN`
+access or the matching `projects/<name>/project.yaml`.
 
 ### A repository cannot be cloned
 
-Check that `GITHUB_TOKEN` can read the repository and that `repo:` is a GitHub
-HTTPS clone URL such as `https://github.com/owner/repo.git`. Managed clones are
-stored under `data/reference-repos/`.
+Check that `GITHUB_TOKEN` can read the repository and that `repo:` is a
+GitHub HTTPS clone URL such as `https://github.com/owner/repo.git`.
+Managed clones live under `data/reference-repos/`.
 
 ## License
 

@@ -151,7 +151,8 @@ workers/issue_worker.process_issue
 - **`once`** — one-shot interactive run with a Rich live UI; same item
   selection as `full`.
 - **`watch`** — foreground loop with the Rich live UI; each tick uses the
-  `full` item selection and sleeps for `--watch-interval` seconds.
+  `full` item selection and shows a header countdown while sleeping for
+  `--watch-interval` seconds.
 
 ### Configuration layers
 
@@ -291,7 +292,7 @@ decision module never calls GitHub.
 
 | File         | Responsibility                                                                                            |
 |--------------|-----------------------------------------------------------------------------------------------------------|
-| `events.py`  | Event dataclasses (`RunStarted`, `ItemStarted`, `CommentGateFinished`, `AnalyzerFinished`, `BudgetUpdated`, `LogLine`, …), `EventBus`, `RunState` aggregate. |
+| `events.py`  | Event dataclasses (`RunStarted`, `ItemStarted`, `CommentGateFinished`, `AnalyzerFinished`, `WatchSleepStarted`, `BudgetUpdated`, `LogLine`, …), `EventBus`, `RunState` aggregate. |
 | `display.py` | Two backends: full Rich `Live` UI for TTY (`once` / `watch`); compact log streamer for cron / non-TTY.    |
 | `widgets.py` | Rich panels for the live UI (activity feed, compact project blocks, header clocks, log tail).             |
 

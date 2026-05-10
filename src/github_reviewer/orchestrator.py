@@ -29,6 +29,9 @@ from .ui.events import (
     RunFinished,
     RunStarted,
     RunState,
+    WatchSleepFinished,
+    WatchSleepStarted,
+    WatchSleepTick,
 )
 from .workers.context import WorkerContext
 from .workers.issue_worker import process_issue
@@ -221,10 +224,25 @@ async def run_watch(
                 LogLine(level="INFO", message=f"⏸  next tick in {interval_s}s — Ctrl+C to stop")
             )
             try:
-                await asyncio.sleep(interval_s)
+                await _sleep_until_next_tick(rctx.bus, interval_s)
             except asyncio.CancelledError:
                 break
     return rc
+
+
+async def _sleep_until_next_tick(bus: EventBus, interval_s: int) -> None:
+    next_run_at = time.time() + interval_s
+    await bus.emit(WatchSleepStarted(next_run_at=next_run_at, interval_s=interval_s))
+    try:
+        while True:
+            now = time.time()
+            remaining = next_run_at - now
+            if remaining <= 0:
+                break
+            await bus.emit(WatchSleepTick(now=now))
+            await asyncio.sleep(min(1.0, remaining))
+    finally:
+        await bus.emit(WatchSleepFinished())
 
 
 async def _process_project(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 from ..analyzers.base import Analyzer
 from ..budget import Budget
@@ -20,6 +21,7 @@ class WorkerContext:
     repo: Repository
     gh: GitHubClient
     cloner: Cloner
+    reference_repo_path: Path
     project: LoadedProject
     analyzers: list[Analyzer]
     bot_login: str

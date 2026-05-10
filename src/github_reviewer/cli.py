@@ -93,7 +93,7 @@ async def _ensure_labels_async(settings) -> None:
     projects = load_all_projects(settings.projects_dir)
     async with GitHubClient(auth) as gh:
         for p in projects:
-            click.echo(f"Ensuring labels in {p.config.repo} …")
+            click.echo(f"Ensuring labels in {p.config.repo_full_name} …")
             await ensure_labels(gh, p.config.owner, p.config.repo_name)
     click.echo("Done.")
 

@@ -1,9 +1,11 @@
-"""Per-PR ephemeral git clones (cheap via `--shared --reference`)."""
+"""Managed reference repos plus cheap per-PR `--shared` clones."""
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
+import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,6 +13,7 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 DEFAULT_LRU_LIMIT_BYTES = 5 * 1024 * 1024 * 1024  # 5 GiB
+DEFAULT_GIT_TIMEOUT_S = 300
 
 
 @dataclass(frozen=True)
@@ -24,14 +27,35 @@ class CloneError(RuntimeError):
     pass
 
 
-async def _run(*cmd: str, cwd: Path | None = None) -> tuple[int, str, str]:
+async def _run(
+    *cmd: str,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    timeout_s: int = DEFAULT_GIT_TIMEOUT_S,
+) -> tuple[int, str, str]:
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         cwd=str(cwd) if cwd else None,
+        stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        env=env,
     )
-    stdout_b, stderr_b = await proc.communicate()
+    try:
+        stdout_b, stderr_b = await asyncio.wait_for(
+            proc.communicate(), timeout=timeout_s
+        )
+    except TimeoutError:
+        proc.kill()
+        stdout_b, stderr_b = await proc.communicate()
+        return (
+            124,
+            stdout_b.decode("utf-8", "replace"),
+            (
+                stderr_b.decode("utf-8", "replace").rstrip()
+                + f"\ngit command timed out after {timeout_s}s"
+            ).strip(),
+        )
     return (
         proc.returncode or 0,
         stdout_b.decode("utf-8", "replace"),
@@ -39,20 +63,106 @@ async def _run(*cmd: str, cwd: Path | None = None) -> tuple[int, str, str]:
     )
 
 
+def _safe_repo_dir(repo_full: str) -> str:
+    return repo_full.replace("/", "__")
+
+
+def _git_auth_env(token: str | None) -> dict[str, str] | None:
+    env = os.environ.copy()
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_ASKPASS"] = "/bin/true"
+    env["SSH_ASKPASS"] = "/bin/true"
+    env["GCM_INTERACTIVE"] = "Never"
+    if token:
+        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        env.update(
+            {
+                "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
+                "GIT_CONFIG_VALUE_0": f"Authorization: Basic {basic}",
+            }
+        )
+    return env
+
+
 class Cloner:
-    """Manages /app/data/worktrees/<repo>/<num>-<sha7>/ ephemeral clones."""
+    """Manages reference repos plus per-PR ephemeral clones."""
 
     def __init__(
         self,
         worktrees_root: Path,
+        reference_repos_root: Path,
         lru_limit_bytes: int = DEFAULT_LRU_LIMIT_BYTES,
     ) -> None:
         self.worktrees_root = worktrees_root
+        self.reference_repos_root = reference_repos_root
         self.lru_limit_bytes = lru_limit_bytes
 
     def _target_dir(self, repo_full: str, number: int, sha: str) -> Path:
-        safe_repo = repo_full.replace("/", "__")
-        return self.worktrees_root / safe_repo / f"{number}-{sha[:7]}"
+        return self.worktrees_root / _safe_repo_dir(repo_full) / f"{number}-{sha[:7]}"
+
+    def reference_dir(self, repo_full: str) -> Path:
+        return self.reference_repos_root / _safe_repo_dir(repo_full)
+
+    async def ensure_reference_repo(
+        self,
+        *,
+        repo_full: str,
+        clone_url: str,
+        default_branch: str,
+        github_token: str | None,
+    ) -> Path:
+        """Return the managed local reference repo, cloning/fetching as needed."""
+
+        target = self.reference_dir(repo_full)
+        auth_env = _git_auth_env(github_token)
+        target.parent.mkdir(parents=True, exist_ok=True)
+
+        if not target.exists():
+            rc, out, err = await _run(
+                "git", "clone", "--no-tags", clone_url, str(target), env=auth_env,
+            )
+            if rc != 0:
+                shutil.rmtree(target, ignore_errors=True)
+                raise CloneError(
+                    f"git clone reference failed: {err.strip() or out.strip()}"
+                )
+        elif not (target / ".git").exists():
+            raise CloneError(f"reference path exists but is not a git repo: {target}")
+
+        rc, out, err = await _run(
+            "git", "remote", "set-url", "origin", clone_url, cwd=target,
+        )
+        if rc != 0:
+            raise CloneError(f"git remote set-url failed: {err.strip() or out.strip()}")
+
+        rc, out, err = await _run(
+            "git", "fetch", "--prune", "origin",
+            "+refs/heads/*:refs/remotes/origin/*",
+            cwd=target,
+            env=auth_env,
+        )
+        if rc != 0:
+            raise CloneError(f"git fetch reference failed: {err.strip() or out.strip()}")
+
+        rc, out, err = await _run(
+            "git", "checkout", "-B", default_branch, f"origin/{default_branch}",
+            cwd=target,
+        )
+        if rc != 0:
+            raise CloneError(
+                f"git checkout reference {default_branch} failed: "
+                f"{err.strip() or out.strip()}"
+            )
+        rc, out, err = await _run(
+            "git", "reset", "--hard", f"origin/{default_branch}", cwd=target,
+        )
+        if rc != 0:
+            raise CloneError(f"git reset reference failed: {err.strip() or out.strip()}")
+        rc, out, err = await _run("git", "clean", "-fdx", cwd=target)
+        if rc != 0:
+            raise CloneError(f"git clean reference failed: {err.strip() or out.strip()}")
+        return target
 
     async def clone_pr(
         self,
@@ -63,6 +173,7 @@ class Cloner:
         head_sha: str,
         head_ref: str,
         head_repo_clone_url: str,
+        github_token: str | None,
     ) -> Clone:
         """Clone the PR head into a fresh ephemeral dir.
 
@@ -74,6 +185,7 @@ class Cloner:
         """
 
         target = self._target_dir(repo_full, pr_number, head_sha)
+        auth_env = _git_auth_env(github_token)
         if target.exists():
             shutil.rmtree(target, ignore_errors=True)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -89,6 +201,7 @@ class Cloner:
         rc, _, err = await _run(
             "git", "fetch", "--depth=200", head_repo_clone_url, head_sha,
             cwd=target,
+            env=auth_env,
         )
         if rc != 0:
             # Fall back to fetching the ref name from origin (same-repo PRs).

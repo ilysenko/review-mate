@@ -155,7 +155,7 @@ async def _process_issue_inner(
     prompt = render_issue_prompt(
         template=project.prompts.issue_triage,
         issue=issue,
-        repo_full=project.config.repo,
+        repo_full=project.config.repo_full_name,
         comments=comments,
         bot_login=ctx.bot_login,
         activities=activities,
@@ -263,9 +263,9 @@ async def _run_analyzers(
                 number=issue_number, analyzer=analyzer.name,
             )
         )
-        # Issues run analyzers in the reference repo dir (read-only context).
+        # Issues run analyzers in the reference repo dir.
         result = await analyzer.run(
-            prompt, ctx.project.config.local_path, timeout_s=timeout_s,
+            prompt, ctx.reference_repo_path, timeout_s=timeout_s,
         )
         parsed = (
             parse_issue_result(result.raw_text)

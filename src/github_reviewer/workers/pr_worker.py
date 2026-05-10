@@ -178,12 +178,13 @@ async def _process_pr_inner(
 
     try:
         clone = await ctx.cloner.clone_pr(
-            reference_repo=project.config.local_path,
-            repo_full=project.config.repo,
+            reference_repo=ctx.reference_repo_path,
+            repo_full=project.config.repo_full_name,
             pr_number=pr.number,
             head_sha=pr.head.sha,
             head_ref=pr.head.ref,
             head_repo_clone_url=head_clone_url,
+            github_token=ctx.settings.github_token,
         )
     except Exception as exc:
         logger.warning("clone failed for PR #%s: %s", pr.number, exc)
@@ -244,7 +245,7 @@ async def _process_pr_inner(
             template=project.prompts.pr_review,
             risk_assessment=project.prompts.risk_assessment,
             pr=pr,
-            repo_full=project.config.repo,
+            repo_full=project.config.repo_full_name,
             diff_excerpt=diff_excerpt,
             comments=comments,
             bot_login=ctx.bot_login,

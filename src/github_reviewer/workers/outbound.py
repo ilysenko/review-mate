@@ -53,7 +53,10 @@ async def post_issue_comment_once(
             input_fingerprint=input_fingerprint,
             idempotency_key=key,
             body_hash=body_hash(body),
-            payload={"deduped_from_github": True, "surface": marked.surface},
+            payload={
+                "deduped_from_github": True,
+                "surface": marked.surface,
+            },
         )
         await ctx.repo.mark_outbox_applied(key, marked.github_id)
         return marked.github_id, False, key
@@ -134,7 +137,10 @@ async def post_pr_review_once(
             input_fingerprint=input_fingerprint,
             idempotency_key=key,
             body_hash=body_hash(body),
-            payload={"deduped_from_github": True, "surface": marked.surface},
+            payload={
+                "deduped_from_github": True,
+                "surface": marked.surface,
+            },
         )
         await ctx.repo.mark_outbox_applied(key, marked.github_id)
         return marked.github_id, False, key

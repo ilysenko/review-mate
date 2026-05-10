@@ -26,12 +26,7 @@ services:
       # Populate ./data/bot-home with `make sync-auth` BEFORE first run.
       # The container reads auth from $HOME/.claude and $HOME/.codex.
       - ./data/bot-home:/home/reviewer:rw
-      # Per-project bind-mounts: edit these to match your setup.
-      # Mount each repo READ-ONLY; the reviewer never writes to host clones.
-      - /home/igor/codex-desktop-linux:/repos/codex-desktop-linux:ro
-      - /www/test-repo:/repos/test-repo:ro
-      # - /www/herox:/repos/herox:ro
-      # - /www/portfolio:/repos/portfolio:ro
+      # Repositories are always cloned into ./data/reference-repos.
     # No exposed ports — this is a cron-only service.
     healthcheck:
       test: ["CMD-SHELL", "pgrep supercronic >/dev/null"]

@@ -65,7 +65,7 @@ Anything under `updater/src/` deserves extra scrutiny:
 - `install.rs`, `install_rollback.rs` — privileged install entrypoints (`pkexec`, `apt`, `dnf`, `rpm`, `zypper`, `pacman`). New shell-out targets need argument quoting + the format being added to **every** matching command in both files.
 - `cli.rs` — `clap` CLI surface. Removing or renaming a subcommand is breaking and must bump major.
 - `codex_cli.rs` — CLI discovery + npm prefix logic. The maintainer is very picky here:
-  - **Path order.** Adding new CLI search paths to the front of `find_codex_cli` will hijack a newer install with a stale legacy one. New paths go **after** `/usr/bin/codex`, never before.
+  - **Path order.** Adding new CLI search paths to the front of `find_codex_cli` will hijack a newer install with a stale one. New paths go **after** `/usr/bin/codex`, never before.
   - **Prefix safety.** `npm install -g --prefix <p>` must validate `p` is user-writable and already contains `lib/node_modules/codex-cli`; otherwise it can clobber `/usr` or the distro package.
   - **TTL caches.** `cli_last_check_at` controls how stale a cached `latest` can be. Branches that compare against `cached_latest_version` without honoring the TTL upgrade users to a stale "latest".
 - `liveness.rs` — Electron PID file + `/proc` fallback. Critical for not killing a running app.

@@ -166,9 +166,8 @@ async def init_db(db_path: Path) -> None:
 async def _reset_if_schema_changed(db: aiosqlite.Connection) -> None:
     """Drop bot-owned tables on schema mismatch.
 
-    This project intentionally has no legacy compatibility path while the bot is
-    being hardened. Runtime state is disposable; GitHub markers/outbox keys are
-    the durable guard against reposting.
+    Runtime state is disposable while the bot is being hardened; GitHub
+    markers/outbox keys are the durable guard against reposting.
     """
 
     cursor = await db.execute(

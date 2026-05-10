@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from pathlib import Path
 
 from github_reviewer.analyzers.base import PRAnalyzerResult
 from github_reviewer.analyzers.merger import merge_pr_reports
@@ -63,8 +62,7 @@ def _pr(*, number=1, draft=False, labels=None, head_repo="owner/repo",
 def _project(**overrides) -> ProjectConfig:
     return ProjectConfig(
         name="proj",
-        repo="owner/repo",
-        local_path=Path("/tmp/repo"),
+        repo="https://github.com/owner/repo.git",
         default_branch="main",
         auto_merge=overrides.pop("auto_merge", True),
         allow_fork_automerge=overrides.pop("allow_fork_automerge", False),

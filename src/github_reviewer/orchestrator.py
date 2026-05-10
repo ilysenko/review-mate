@@ -265,7 +265,36 @@ async def _process_project(
         ProjectStarted(name=project_name, prs_total=len(prs), issues_total=len(issues))
     )
 
-    cloner = Cloner(settings.worktrees_dir())
+    cloner = Cloner(settings.worktrees_dir(), settings.reference_repos_dir())
+    await bus.emit(
+        LogLine(
+            level="INFO",
+            message=f"[{project_name}] preparing reference clone",
+        )
+    )
+    try:
+        reference_repo_path = await cloner.ensure_reference_repo(
+            repo_full=loaded.config.repo_full_name,
+            clone_url=loaded.config.clone_url,
+            default_branch=loaded.config.default_branch,
+            github_token=settings.github_token,
+        )
+    except Exception as exc:
+        logger.warning("reference repo setup failed for %s: %s", project_name, exc)
+        await bus.emit(
+            LogLine(
+                level="WARNING",
+                message=f"[{project_name}] reference repo setup failed: {exc}",
+            )
+        )
+        await bus.emit(ProjectFinished(name=project_name))
+        return
+    await bus.emit(
+        LogLine(
+            level="INFO",
+            message=f"[{project_name}] reference clone ready",
+        )
+    )
 
     analyzers: list[Analyzer] = []
     codex_spec = loaded.config.analyzer.codex
@@ -291,6 +320,7 @@ async def _process_project(
         repo=repo,
         gh=gh,
         cloner=cloner,
+        reference_repo_path=reference_repo_path,
         project=loaded,
         analyzers=analyzers,
         bot_login=bot_login,

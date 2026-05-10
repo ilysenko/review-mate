@@ -63,6 +63,26 @@ def test_same_login_without_marker_is_human_activity() -> None:
     assert human_fingerprint_parts(activities) == ["issue_comment:2"]
 
 
+def test_markerless_bot_like_comment_is_human_activity() -> None:
+    activities = normalize_issue_activities(
+        [
+            _comment(
+                1,
+                "ilysenko",
+                "## Bot review\n\n**Verdict**: `trivial`\n\nOld body",
+            ),
+            _comment(2, "ilysenko", "Human follow-up"),
+        ]
+    )
+
+    assert activities[0].is_human
+    assert activities[1].is_human
+    assert human_fingerprint_parts(activities) == [
+        "issue_comment:1",
+        "issue_comment:2",
+    ]
+
+
 def test_idempotency_key_is_body_agnostic_for_same_input() -> None:
     first = idempotency_key(
         project="proj",

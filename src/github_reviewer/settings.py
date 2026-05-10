@@ -67,6 +67,9 @@ class Settings(BaseSettings):
     def worktrees_dir(self) -> Path:
         return self.data_dir / "worktrees"
 
+    def reference_repos_dir(self) -> Path:
+        return self.data_dir / "reference-repos"
+
     def load_global_config(self) -> GlobalConfig:
         if not self.config.exists():
             return GlobalConfig()

@@ -21,6 +21,9 @@ Key design points:
   `autoreview/needs-human`.
 - **State lives in SQLite** (`data/reviewer.db`); GitHub labels mirror state
   on the issue/PR for human visibility.
+- **Repositories are always cloned by the bot.** Project configs use a full
+  GitHub HTTPS clone URL such as `repo: https://github.com/owner/repo.git`;
+  managed reference checkouts live in `data/reference-repos/`.
 - **Safety first:** gitleaks pre-scans every diff; raw diffs with secret hits
   are never sent to analyzers. Subprocesses run with `GITHUB_TOKEN` scrubbed
   from env, so the agents physically cannot push or call the GitHub API as
@@ -66,7 +69,10 @@ supercronic ── cron ──> python -m github_reviewer run --mode={full|fastt
                         secrets / CODEOWNERS / …)
             │
             ▼
-   workspace/cloner.clone_pr   (cheap `--shared --reference` clone)
+   workspace/cloner.ensure_reference_repo
+            │
+            ▼
+   workspace/cloner.clone_pr   (cheap `--shared` clone from managed reference)
             │
             ▼
    analyzers/prompts.render_pr_prompt   ← per-project markdown templates
@@ -129,7 +135,7 @@ no merge; only labels/comments).
 |------------------|-----------------------------------------|-----------------------------------------------------------------|
 | Process env      | `.env` + container env                  | `GITHUB_TOKEN`, `GITHUB_BOT_LOGIN`, `LOG_LEVEL`, paths          |
 | Global runtime   | `config/config.yaml`                    | `dry_run`, concurrency, budgets, cron schedules                 |
-| Per-project      | `projects/<name>/project.yaml`          | repo, merge policy, risk bands eligible for auto-merge, models  |
+| Per-project      | `projects/<name>/project.yaml`          | GitHub HTTPS repo URL, merge policy, risk bands, models          |
 | Per-project text | `projects/<name>/prompts/*.md`          | prompt templates for the two agentic CLIs                       |
 
 Settings are loaded by `pydantic-settings` (`settings.py`) for env vars and
@@ -243,7 +249,7 @@ decision module never calls GitHub.
 
 | File          | Responsibility                                                                                                       |
 |---------------|----------------------------------------------------------------------------------------------------------------------|
-| `cloner.py`   | `Cloner` makes per-PR ephemeral clones at `data/worktrees/<repo>/<num>-<sha7>/` via `git clone --shared --reference`, fetches PR head, checks out detached, LRU-evicts old clones (5 GiB cap). |
+| `cloner.py`   | `Cloner` creates/updates managed reference repos in `data/reference-repos/`, makes per-PR ephemeral clones at `data/worktrees/<repo>/<num>-<sha7>/`, fetches PR heads, checks out detached, LRU-evicts old clones (5 GiB cap). |
 | `secrets.py`  | Pre-prompt `gitleaks` scan + regex-based redaction patterns for AWS keys, GitHub PATs, OpenAI / Anthropic keys, bearer tokens, PEM private keys. |
 
 #### `src/github_reviewer/ui/`
@@ -258,11 +264,14 @@ decision module never calls GitHub.
 
 | File                         | Coverage                                                                  |
 |------------------------------|---------------------------------------------------------------------------|
-| `test_activity_markers.py`   | Hidden marker round-trip, same-login human detection, idempotency keys.   |
+| `test_activity_markers.py`   | Hidden marker behavior, same-login human detection, idempotency keys. |
+| `test_cloner.py`             | Managed reference path + git auth env behavior.                           |
 | `test_decisions_pr.py`       | PR decision ladder gates and post-analysis branching.                     |
 | `test_extract_json.py`       | JSON extraction from messy CLI output (fenced + brace-balanced fallback). |
 | `test_fingerprints.py`       | Input fingerprint stability around bot-owned labels.                      |
 | `test_merger.py`             | Codex/Claude reconciliation + divergence escalation.                      |
+| `test_outbound.py`           | Outbox adoption of hidden-marker bot comments.                            |
+| `test_project_config.py`     | GitHub HTTPS repo URL project config.                                     |
 | `test_repository_lock.py`    | DB-level item lock acquire / stale reclaim + outbox retry.                |
 
 Run: `make test` (= `uv run pytest tests/unit -q`).
@@ -279,6 +288,7 @@ Run: `make test` (= `uv run pytest tests/unit -q`).
 | `make down`       | Stop the container.                                                                     |
 | `make logs`       | Tail container logs.                                                                    |
 | `make run-once`   | Interactive single-tick run with the full Rich live UI.                                 |
+| `make watch`      | Foreground watch loop with the Rich live UI (`WATCH_INTERVAL=...`).                     |
 | `make auth-doctor`| Verify both CLIs work inside the container.                                             |
 | `make test`       | `uv run pytest tests/unit -q`.                                                          |
 | `make lint`       | `uv run ruff check src tests`.                                                          |
@@ -289,6 +299,7 @@ Run: `make test` (= `uv run pytest tests/unit -q`).
 github-reviewer run --mode=full        # full hourly tick
 github-reviewer run --mode=fasttick    # cheap re-poll of awaiting_tests items
 github-reviewer run --mode=once        # one-shot, Rich live UI
+github-reviewer run --mode=watch       # foreground loop with Rich live UI
 github-reviewer run --dry-run          # force-override config dry_run
 github-reviewer status                 # print SQLite summary tables
 github-reviewer ensure-labels          # idempotently create canonical labels in every repo
@@ -306,7 +317,8 @@ github-reviewer ensure-labels          # idempotently create canonical labels in
 ```
 github-reviewer/
 ├── AGENTS.md                                    — this file
-├── README.md                                    — user-facing quick start + safety policy
+├── README.md                                    — public quick start, safety model, onboarding, troubleshooting
+├── LICENSE                                      — MIT License
 ├── Dockerfile                                   — uv + python3.13, installs git, gh, gitleaks, supercronic, claude + codex (npm), tini
 ├── Makefile                                     — operational helpers (sync-auth, build, up, run-once, watch, test, lint…)
 ├── docker-compose.yaml                          — single `reviewer` service; binds ./config, ./projects, ./data, ./data/bot-home
@@ -362,7 +374,7 @@ github-reviewer/
 │       │   └── issue_worker.py                  — end-to-end issue processing
 │       │
 │       ├── github/
-│       │   ├── activity.py                      — activity normalization, hidden marker parsing, fingerprints, idempotency keys
+│       │   ├── activity.py                      — activity normalization, hidden bot marker parsing, fingerprints, idempotency keys
 │       │   ├── auth.py                          — GitHubAuth protocol; PATAuth for the bot PAT
 │       │   ├── client.py                        — async httpx REST client with rate-limit backoff + budget call counter
 │       │   └── models.py                        — Pydantic projections of GitHub API JSON (PR, Issue, CheckRun, WorkflowRun, reviews…)
@@ -372,7 +384,7 @@ github-reviewer/
 │       │   └── repository.py                    — DAO: locks, item state, outbox, runs, analyzer outputs, actions log, budget ledger
 │       │
 │       ├── workspace/
-│       │   ├── cloner.py                        — per-PR ephemeral `--shared --reference` clones with LRU eviction (5 GiB)
+│       │   ├── cloner.py                        — managed reference repos + per-PR ephemeral `--shared` clones with LRU eviction (5 GiB)
 │       │   └── secrets.py                       — gitleaks scan + redaction regex set (AWS, GitHub, OpenAI, Anthropic, PEM…)
 │       │
 │       └── ui/
@@ -382,13 +394,19 @@ github-reviewer/
 │
 ├── tests/
 │   └── unit/
+│       ├── test_activity_markers.py             — hidden markers, same-login human detection, idempotency keys
+│       ├── test_cloner.py                       — managed reference path + git auth env behavior
 │       ├── test_decisions_pr.py                 — gate ordering + edge cases
 │       ├── test_extract_json.py                 — JSON extraction robustness
+│       ├── test_fingerprints.py                 — input fingerprint stability around bot-owned labels
 │       ├── test_merger.py                       — Codex/Claude reconciliation + divergence escalation
+│       ├── test_outbound.py                     — outbox adoption of hidden-marker bot comments
+│       ├── test_project_config.py               — GitHub HTTPS repo URL project config
 │       └── test_repository_lock.py              — DB-level lock acquire / stale reclaim
 │
 └── data/                                        — runtime, NOT in image (bind-mounted)
     ├── reviewer.db                              — SQLite state (created on first run)
+    ├── reference-repos/<repo>/                  — managed default-branch reference clones
     ├── worktrees/<repo>/<num>-<sha7>/           — ephemeral PR clones (LRU-evicted)
     └── bot-home/
         ├── .claude/.credentials.json            — Pro OAuth (mode 600, populated by `make sync-auth`)

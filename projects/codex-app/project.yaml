@@ -2,8 +2,7 @@
 #   cp -r projects/_example projects/my-repo
 # then edit the fields below.
 
-repo: ilysenko/codex-desktop-linux                  # GitHub owner/repo
-local_path: /repos/codex-desktop-linux        # bind-mounted READ-ONLY clone (set in docker-compose.yaml)
+repo: https://github.com/ilysenko/codex-desktop-linux.git  # GitHub HTTPS clone URL
 default_branch: main
 
 auto_merge: false                 # global dry_run still wins; flip after the soak.
@@ -39,4 +38,4 @@ analyzer:
 
 labels_prefix: autoreview         # all bot labels are namespaced under this.
 
-enabled: true
+enabled: false

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlparse
 
 import yaml
 from pydantic import BaseModel, Field, field_validator
@@ -43,8 +44,7 @@ class ProjectConfig(BaseModel):
     """Strong-typed per-project configuration."""
 
     name: str
-    repo: str = Field(..., description="owner/name")
-    local_path: Path
+    repo: str = Field(..., description="HTTPS GitHub clone URL")
     default_branch: str = "main"
     auto_merge: bool = False
     allow_fork_automerge: bool = False
@@ -62,17 +62,39 @@ class ProjectConfig(BaseModel):
     @field_validator("repo")
     @classmethod
     def _check_repo_shape(cls, v: str) -> str:
-        if "/" not in v or v.count("/") != 1:
-            raise ValueError(f"repo must be 'owner/name', got {v!r}")
-        return v
+        parsed = urlparse(v)
+        if parsed.scheme != "https" or parsed.netloc.lower() != "github.com":
+            raise ValueError(
+                "repo must be a GitHub HTTPS URL, e.g. "
+                "'https://github.com/owner/repo.git'"
+            )
+        parts = [p for p in parsed.path.strip("/").split("/") if p]
+        if len(parts) != 2:
+            raise ValueError(
+                "repo must be a GitHub HTTPS URL, e.g. "
+                "'https://github.com/owner/repo.git'"
+            )
+        if parsed.query or parsed.fragment:
+            raise ValueError("repo URL must not include query string or fragment")
+        return v.rstrip("/")
+
+    @property
+    def repo_full_name(self) -> str:
+        parsed = urlparse(self.repo)
+        owner, repo_name = parsed.path.strip("/").split("/", 1)
+        return f"{owner}/{repo_name.removesuffix('.git')}"
+
+    @property
+    def clone_url(self) -> str:
+        return f"https://github.com/{self.repo_full_name}.git"
 
     @property
     def owner(self) -> str:
-        return self.repo.split("/", 1)[0]
+        return self.repo_full_name.split("/", 1)[0]
 
     @property
     def repo_name(self) -> str:
-        return self.repo.split("/", 1)[1]
+        return self.repo_full_name.split("/", 1)[1]
 
 
 @dataclass(frozen=True)

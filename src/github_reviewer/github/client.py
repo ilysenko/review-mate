@@ -153,7 +153,7 @@ class GitHubClient:
                     yield entry
             else:
                 # Endpoint returned a non-list object and we have no wrapper
-                # key — yield it once (legacy callers depend on this).
+                # key, so yield it once.
                 yield data
                 return
             if "next" not in (resp.links or {}):

@@ -44,7 +44,7 @@ class Activity:
 
     @property
     def is_human(self) -> bool:
-        return self.marker is None
+        return not self.is_bot
 
     @property
     def fingerprint_part(self) -> str:

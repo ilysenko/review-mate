@@ -2,8 +2,7 @@
 #   cp -r projects/_example projects/my-repo
 # then edit the fields below.
 
-repo: owner/name                  # GitHub owner/repo
-local_path: /repos/my-repo        # bind-mounted READ-ONLY clone (set in docker-compose.yaml)
+repo: https://github.com/owner/repo.git  # GitHub HTTPS clone URL
 default_branch: main
 
 auto_merge: false                 # global dry_run still wins; flip after the soak.

@@ -53,6 +53,27 @@ class ItemStageChanged:
 
 
 @dataclass(frozen=True)
+class CommentGateStarted:
+    project: str
+    item_type: Literal["pr", "issue"]
+    number: int
+    candidates_count: int
+
+
+@dataclass(frozen=True)
+class CommentGateFinished:
+    project: str
+    item_type: Literal["pr", "issue"]
+    number: int
+    candidates_count: int
+    action: str | None
+    confidence: float | None
+    reason: str
+    analyzer: str | None
+    error: str | None = None
+
+
+@dataclass(frozen=True)
 class AnalyzerStarted:
     project: str
     item_type: Literal["pr", "issue"]
@@ -100,6 +121,8 @@ Event = (
     | ProjectFinished
     | ItemStarted
     | ItemStageChanged
+    | CommentGateStarted
+    | CommentGateFinished
     | AnalyzerStarted
     | AnalyzerFinished
     | ItemFinished
@@ -119,6 +142,17 @@ class AnalyzerState:
 
 
 @dataclass
+class CommentGateState:
+    status: str = "idle"  # idle | running | done | error
+    candidates_count: int = 0
+    action: str | None = None
+    confidence: float | None = None
+    reason: str = ""
+    analyzer: str | None = None
+    error: str | None = None
+
+
+@dataclass
 class ItemUIState:
     item_type: Literal["pr", "issue"]
     number: int
@@ -129,6 +163,8 @@ class ItemUIState:
     finished_at: float | None = None
     verdict: str | None = None
     action: str | None = None
+    stage_history: list[str] = field(default_factory=list)
+    comment_gate: CommentGateState = field(default_factory=CommentGateState)
     analyzers: dict[str, AnalyzerState] = field(default_factory=dict)
 
 
@@ -150,8 +186,14 @@ class ActionRecord:
     project: str
     item_type: str
     number: int
+    title: str
+    author: str
     verdict: str | None
     action: str
+    comment_action: str | None = None
+    comment_confidence: float | None = None
+    comment_reason: str = ""
+    comment_analyzer: str | None = None
 
 
 class RunState:
@@ -175,6 +217,10 @@ class RunState:
                 self.mode = ev.mode
                 self.started_at = ev.started_at
                 self._log("INFO", f"▶ run started · mode={ev.mode}")
+                self.finished_at = None
+                self.projects.clear()
+                self.errors = 0
+                self.items_processed = 0
             elif isinstance(ev, RunFinished):
                 self.finished_at = time.time()
                 self.items_processed = ev.items_processed
@@ -208,6 +254,7 @@ class RunState:
                     item_type=ev.item_type, number=ev.number,
                     title=ev.title, author=ev.author,
                     stage="started", started_at=time.time(),
+                    stage_history=["started"],
                 )
                 sym = "PR" if ev.item_type == "pr" else "I"
                 self._log("INFO", f"  {sym}#{ev.number} ({ev.author}) {ev.title[:80]}")
@@ -219,6 +266,28 @@ class RunState:
                     item = ps.items.get((ev.item_type, ev.number))
                     if item:
                         item.stage = ev.stage
+                        _append_stage(item, ev.stage)
+            elif isinstance(ev, CommentGateStarted):
+                item = self._get_item(ev.project, ev.item_type, ev.number)
+                if item:
+                    item.stage = "comment-gate"
+                    _append_stage(item, "comment-gate")
+                    item.comment_gate = CommentGateState(
+                        status="running",
+                        candidates_count=ev.candidates_count,
+                    )
+            elif isinstance(ev, CommentGateFinished):
+                item = self._get_item(ev.project, ev.item_type, ev.number)
+                if item:
+                    item.comment_gate = CommentGateState(
+                        status="error" if ev.error else "done",
+                        candidates_count=ev.candidates_count,
+                        action=ev.action,
+                        confidence=ev.confidence,
+                        reason=ev.reason,
+                        analyzer=ev.analyzer,
+                        error=ev.error,
+                    )
             elif isinstance(ev, AnalyzerStarted):
                 ps = self.projects.get(ev.project)
                 if ps:
@@ -258,6 +327,7 @@ class RunState:
                 item = ps.items.get((ev.item_type, ev.number))
                 if item:
                     item.stage = "finished"
+                    _append_stage(item, "finished")
                     item.finished_at = time.time()
                     item.verdict = ev.verdict
                     item.action = ev.action
@@ -269,8 +339,14 @@ class RunState:
                         project=ev.project,
                         item_type=ev.item_type,
                         number=ev.number,
+                        title=item.title if item else "",
+                        author=item.author if item else "",
                         verdict=ev.verdict,
                         action=ev.action,
+                        comment_action=item.comment_gate.action if item else None,
+                        comment_confidence=item.comment_gate.confidence if item else None,
+                        comment_reason=item.comment_gate.reason if item else "",
+                        comment_analyzer=item.comment_gate.analyzer if item else None,
                     )
                 )
                 if ev.action == "error" or " failed:" in ev.action:
@@ -289,6 +365,19 @@ class RunState:
     def _log(self, level: str, message: str) -> None:
         # Caller already holds _lock when this is invoked from apply().
         self.log_tail.append((time.time(), level, message))
+
+    def _get_item(
+        self, project: str, item_type: Literal["pr", "issue"], number: int
+    ) -> ItemUIState | None:
+        ps = self.projects.get(project)
+        if not ps:
+            return None
+        return ps.items.get((item_type, number))
+
+
+def _append_stage(item: ItemUIState, stage: str) -> None:
+    if not item.stage_history or item.stage_history[-1] != stage:
+        item.stage_history.append(stage)
 
 
 # ---------- bus ----------

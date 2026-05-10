@@ -14,6 +14,8 @@ from .events import (
     AnalyzerFinished,
     AnalyzerStarted,
     BudgetUpdated,
+    CommentGateFinished,
+    CommentGateStarted,
     Event,
     ItemFinished,
     ItemStageChanged,
@@ -26,7 +28,8 @@ from .events import (
     RunState,
 )
 from .widgets import (
-    render_actions_table,
+    fmt_clock,
+    render_activity_panel,
     render_finished_summary,
     render_header,
     render_log_tail,
@@ -65,11 +68,11 @@ class RichLiveDisplay:
         layout.split_column(
             Layout(name="header", size=3),
             Layout(name="body"),
-            Layout(name="log", size=12),
+            Layout(name="log", size=10),
         )
         layout["body"].split_row(
-            Layout(name="projects", ratio=3),
-            Layout(name="actions", ratio=2),
+            Layout(name="activity", ratio=5),
+            Layout(name="projects", ratio=2),
         )
         return layout
 
@@ -93,8 +96,8 @@ class RichLiveDisplay:
 
     def _render_into_layout(self) -> None:
         self._layout["header"].update(render_header(self.state))
+        self._layout["activity"].update(render_activity_panel(self.state))
         self._layout["projects"].update(render_projects_table(self.state))
-        self._layout["actions"].update(render_actions_table(self.state))
         self._layout["log"].update(render_log_tail(self.state))
 
     def apply(self, event: Event) -> None:
@@ -102,8 +105,8 @@ class RichLiveDisplay:
         # We just trigger a re-render.
         self._render_into_layout()
         if isinstance(event, RunFinished):
-            # Show summary panel briefly in the actions slot.
-            self._layout["actions"].update(render_finished_summary(self.state))
+            # Show summary panel briefly in the primary activity slot.
+            self._layout["activity"].update(render_finished_summary(self.state))
 
 
 class RichLogDisplay:
@@ -126,7 +129,7 @@ class RichLogDisplay:
         if isinstance(event, RunStarted):
             self._line(
                 f"[bold cyan]▶ run started[/] mode={event.mode} "
-                f"at {time.strftime('%H:%M:%S')}"
+                f"at {fmt_clock(include_tz=True)}"
             )
         elif isinstance(event, ProjectStarted):
             self._project_started_at[event.name] = time.time()
@@ -149,6 +152,30 @@ class RichLogDisplay:
         elif isinstance(event, ItemStageChanged):
             sym = "PR" if event.item_type == "pr" else "I"
             self._line(f"  [dim]  → {sym}#{event.number} stage={event.stage}[/]")
+        elif isinstance(event, CommentGateStarted):
+            sym = "PR" if event.item_type == "pr" else "I"
+            self._line(
+                f"  [cyan]  →[/] {sym}#{event.number} comment gate checking "
+                f"{event.candidates_count} new human activity"
+            )
+        elif isinstance(event, CommentGateFinished):
+            sym = "PR" if event.item_type == "pr" else "I"
+            if event.error:
+                self._line(
+                    f"  [red]  ✗[/] {sym}#{event.number} comment gate failed"
+                    f"{f' via {event.analyzer}' if event.analyzer else ''}: {event.error[:120]}"
+                )
+            else:
+                confidence = (
+                    f" ({event.confidence:.2f})"
+                    if event.confidence is not None
+                    else ""
+                )
+                self._line(
+                    f"  [green]  ✓[/] {sym}#{event.number} comment gate "
+                    f"{event.action or '—'}{confidence}"
+                    f"{f' via {event.analyzer}' if event.analyzer else ''}"
+                )
         elif isinstance(event, AnalyzerStarted):
             sym = "PR" if event.item_type == "pr" else "I"
             self._line(
@@ -196,5 +223,5 @@ class RichLogDisplay:
             pass
 
     def _line(self, msg: str) -> None:
-        ts = time.strftime("%H:%M:%S")
+        ts = fmt_clock()
         self.console.print(f"[dim]{ts}[/] {msg}", highlight=False)

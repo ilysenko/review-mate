@@ -32,4 +32,4 @@ analyzer:
 
 labels_prefix: autoreview         # all bot labels are namespaced under this.
 
-enabled: false
+enabled: true

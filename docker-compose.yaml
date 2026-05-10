@@ -12,6 +12,7 @@ services:
       GITHUB_TOKEN: ${GITHUB_TOKEN}
       GITHUB_BOT_LOGIN: ${GITHUB_BOT_LOGIN}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      TZ: ${TZ:-UTC}
       GH_REVIEWER_CONFIG: /app/config/config.yaml
       GH_REVIEWER_PROJECTS_DIR: /app/projects
       GH_REVIEWER_DATA_DIR: /app/data

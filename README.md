@@ -1,6 +1,6 @@
 # GitHub Review Mate
 
-![GitHub Review Mate live UI](assets/screenshot.png)
+![GitHub Review Mate live UI](assets/img.png)
 
 GitHub Review Mate is a containerized GitHub bot that reviews open pull requests
 and triages open issues on a schedule. The CLI command is still
@@ -149,7 +149,11 @@ cp -r projects/_example projects/my-repo
 ```dotenv
 GITHUB_TOKEN=ghp_your_bot_token
 GITHUB_BOT_LOGIN=your-bot-login
+TZ=Europe/Kyiv
 ```
+
+`TZ` controls timestamps in the live UI and container logs; set it to your
+local timezone.
 
 3. Edit `projects/my-repo/project.yaml`:
 

@@ -17,7 +17,7 @@ from ..github.activity import (
     new_or_updated_human_activities,
 )
 from ..state.repository import ItemRecord
-from ..ui.events import LogLine
+from ..ui.events import CommentGateFinished, CommentGateStarted, LogLine
 from .context import WorkerContext
 
 
@@ -64,6 +64,14 @@ async def evaluate_comment_gate(
             classification=None,
         )
 
+    await ctx.bus.emit(
+        CommentGateStarted(
+            project=ctx.project.config.name,
+            item_type=item_type,
+            number=item_number,
+            candidates_count=len(candidates),
+        )
+    )
     classification, raw = await classify_comment_activity(
         config=ctx.project.config.comment_classifier,
         item_type=item_type,
@@ -77,6 +85,19 @@ async def evaluate_comment_gate(
     candidate_parts = [activity.fingerprint_part for activity in candidates]
     if classification is None:
         detail = raw.error if raw and raw.error else "classifier returned no parseable JSON"
+        await ctx.bus.emit(
+            CommentGateFinished(
+                project=ctx.project.config.name,
+                item_type=item_type,
+                number=item_number,
+                candidates_count=len(candidates),
+                action=None,
+                confidence=None,
+                reason=detail,
+                analyzer=raw.name if raw else None,
+                error=detail,
+            )
+        )
         await ctx.bus.emit(
             LogLine(
                 level="WARNING",
@@ -115,6 +136,18 @@ async def evaluate_comment_gate(
             "candidates": candidate_parts,
             "actionable": actionable,
         },
+    )
+    await ctx.bus.emit(
+        CommentGateFinished(
+            project=ctx.project.config.name,
+            item_type=item_type,
+            number=item_number,
+            candidates_count=len(candidates),
+            action=classification.action,
+            confidence=classification.confidence,
+            reason=classification.reason,
+            analyzer=raw.name if raw else None,
+        )
     )
     level = "INFO" if classification.is_actionable else "DEBUG"
     await ctx.bus.emit(

@@ -157,7 +157,7 @@ workers/issue_worker.process_issue
 
 | Layer            | Source                                  | What lives there                                                |
 |------------------|-----------------------------------------|-----------------------------------------------------------------|
-| Process env      | `.env` + container env                  | `GITHUB_TOKEN`, `GITHUB_BOT_LOGIN`, `LOG_LEVEL`, `GH_REVIEWER_*` paths |
+| Process env      | `.env` + container env                  | `GITHUB_TOKEN`, `GITHUB_BOT_LOGIN`, `LOG_LEVEL`, `TZ`, `GH_REVIEWER_*` paths |
 | Global runtime   | `config/config.yaml`                    | `dry_run`, concurrency, budgets                              |
 | Per-project      | `projects/<name>/project.yaml`          | GitHub HTTPS repo URL, merge policy, risk bands, analyzer models, comment-classifier models |
 | Per-project text | `projects/<name>/prompts/*.md`          | prompt templates for the two agentic CLIs                       |
@@ -291,9 +291,9 @@ decision module never calls GitHub.
 
 | File         | Responsibility                                                                                            |
 |--------------|-----------------------------------------------------------------------------------------------------------|
-| `events.py`  | Event dataclasses (`RunStarted`, `ItemStarted`, `AnalyzerFinished`, `BudgetUpdated`, `LogLine`, …), `EventBus`, `RunState` aggregate. |
+| `events.py`  | Event dataclasses (`RunStarted`, `ItemStarted`, `CommentGateFinished`, `AnalyzerFinished`, `BudgetUpdated`, `LogLine`, …), `EventBus`, `RunState` aggregate. |
 | `display.py` | Two backends: full Rich `Live` UI for TTY (`once` / `watch`); compact log streamer for cron / non-TTY.    |
-| `widgets.py` | Rich tables / panels for the live UI (project rows, recent actions, budget bar, log tail).                |
+| `widgets.py` | Rich panels for the live UI (activity feed, compact project blocks, header clocks, log tail).             |
 
 ### Tests (`tests/unit/`)
 
@@ -310,6 +310,7 @@ decision module never calls GitHub.
 | `test_outbound.py`           | Outbox adoption of hidden-marker bot comments.                            |
 | `test_project_config.py`     | GitHub HTTPS repo URL project config.                                     |
 | `test_repository_lock.py`    | DB-level item lock acquire / stale reclaim + outbox retry.                |
+| `test_ui_state.py`           | Live UI state aggregation, comment-gate visibility, compact project rendering. |
 
 Run: `make test` (= `uv run pytest tests/unit -q`).
 
@@ -365,7 +366,7 @@ github-reviewer/
 ├── pyproject.toml                               — package metadata, deps (httpx, aiosqlite, pydantic, click, rich, tenacity), ruff/mypy/pytest config
 ├── uv.lock                                      — uv lockfile
 ├── crontab                                      — supercronic schedule for full + fasttick ticks
-├── .env.example                                 — GITHUB_TOKEN, GITHUB_BOT_LOGIN, REVIEWER_UID/GID, LOG_LEVEL
+├── .env.example                                 — GITHUB_TOKEN, GITHUB_BOT_LOGIN, REVIEWER_UID/GID, LOG_LEVEL, TZ
 ├── .dockerignore / .gitignore
 │
 ├── bin/

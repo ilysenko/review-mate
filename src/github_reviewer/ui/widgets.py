@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import time
+from datetime import datetime
 
-from rich import box
 from rich.console import Group
 from rich.panel import Panel
-from rich.table import Table
 from rich.text import Text
 
-from .events import AnalyzerState, ProjectUIState, RunState
+from .events import ActionRecord, AnalyzerState, ItemUIState, ProjectUIState, RunState
 
 _VERDICT_STYLE = {
     "trivial": "green",
@@ -18,7 +17,26 @@ _VERDICT_STYLE = {
     "medium": "yellow",
     "high": "red",
     "needs-info": "cyan",
+    "needs-human": "magenta",
 }
+
+_ACTION_STYLE = {
+    "ignore": "dim",
+    "substantive": "yellow",
+    "answered_question": "green",
+    "requested_review": "green",
+    "reported_fix": "green",
+    "question_to_bot": "cyan",
+    "needs_human": "magenta",
+}
+
+
+def fmt_clock(ts: float | None = None, *, include_tz: bool = False) -> str:
+    """Format timestamps in the container's configured local timezone."""
+
+    dt = datetime.fromtimestamp(ts if ts is not None else time.time()).astimezone()
+    suffix = " %Z" if include_tz else ""
+    return dt.strftime(f"%H:%M:%S{suffix}")
 
 
 def _fmt_duration(seconds: float) -> str:
@@ -53,12 +71,17 @@ def _analyzer_pill(a: AnalyzerState) -> Text:
     return Text(f"{a.name}…", style="dim")
 
 
+def _item_label(item_type: str, number: int) -> str:
+    return ("PR" if item_type == "pr" else "I") + f"#{number}"
+
+
 def render_header(state: RunState) -> Panel:
     elapsed = (state.finished_at or time.time()) - state.started_at if state.started_at else 0
-    line = Text()
+    line = Text(no_wrap=True, overflow="ellipsis")
     line.append("GitHub Review Mate", style="bold")
     line.append(f"  •  mode={state.mode}", style="dim")
     line.append(f"  •  elapsed {_fmt_duration(elapsed)}", style="dim")
+    line.append(f"  •  time {fmt_clock(include_tz=True)}", style="dim")
     line.append(f"  •  items {state.items_processed}", style="white")
     if state.errors:
         line.append(f"  •  errors {state.errors}", style="red")
@@ -72,98 +95,195 @@ def render_header(state: RunState) -> Panel:
 
 
 def render_projects_table(state: RunState) -> Panel:
-    table = Table(
-        box=box.SIMPLE,
-        expand=True,
-        show_header=True,
-        header_style="bold",
-        pad_edge=False,
-    )
-    table.add_column("", width=2)
-    table.add_column("Project", overflow="fold")
-    table.add_column("Items", justify="right", width=8)
-    table.add_column("Elapsed", justify="right", width=8)
-    table.add_column("Active", overflow="fold")
+    """Compact project summary for the narrow right column."""
 
-    for p in state.projects.values():
-        items_total = p.prs_total + p.issues_total
-        items_str = (
-            f"{p.items_done}/{items_total}" if items_total else f"{p.items_done}"
-        )
-        elapsed = (p.finished_at or time.time()) - p.started_at if p.started_at else 0
-
-        active_pieces: list[Text] = []
-        running_items = [
-            i for i in p.items.values()
-            if i.finished_at is None and i.stage not in ("queued",)
-        ]
-        for item in running_items[:3]:
-            piece = Text()
-            sym = "PR" if item.item_type == "pr" else "I "
-            piece.append(f"{sym}#{item.number} ", style="bold")
-            piece.append(f"{item.stage} ", style="dim")
-            for a in item.analyzers.values():
-                piece.append(_analyzer_pill(a))
-                piece.append(" ")
-            active_pieces.append(piece)
-        if len(running_items) > 3:
-            active_pieces.append(Text(f"… +{len(running_items) - 3} more", style="dim"))
-
-        active = Group(*active_pieces) if active_pieces else Text("—", style="dim")
-
-        style = "dim" if p.status == "queued" else None
-        table.add_row(
-            _project_status_icon(p),
-            Text(p.name, style=style or "white"),
-            items_str,
-            _fmt_duration(elapsed),
-            active,
-        )
-
-    return Panel(table, title="Projects", border_style="blue", padding=(0, 0))
-
-
-def render_actions_table(state: RunState) -> Panel:
-    """Vertical action feed — one entry per pair of lines.
-
-    Avoids the table-with-tiny-columns problem on narrow terminals: each
-    action takes two lines (header + detail) and never tries to wrap a
-    word like "needs-human" into a 4-char column.
-    """
-
-    if not state.actions:
-        body: Group | Text = Text("(no actions yet)", style="dim")
-        return Panel(body, title="Recent actions", border_style="magenta")
+    if not state.projects:
+        return Panel(Text("(no projects yet)", style="dim"), title="Projects", border_style="blue")
 
     blocks: list[Text] = []
-    for rec in list(state.actions)[:15]:
-        ts = time.strftime("%H:%M:%S", time.localtime(rec.ts))
-        verdict_style = _VERDICT_STYLE.get(rec.verdict or "", "white")
-        action_style = "red" if rec.action == "error" else "white"
-        item = ("PR" if rec.item_type == "pr" else "I") + f"#{rec.number}"
+    for idx, p in enumerate(state.projects.values()):
+        if idx:
+            blocks.append(Text(""))
+        blocks.extend(_render_project_block(p))
 
-        head = Text(no_wrap=True, overflow="ellipsis")
-        head.append(f"{ts} ", style="dim")
-        head.append(f"{item:<7} ", style="bold")
-        head.append(rec.verdict or "—", style=verdict_style)
-        blocks.append(head)
+    return Panel(Group(*blocks), title="Projects", border_style="blue", padding=(0, 1))
 
-        detail = Text(no_wrap=True, overflow="ellipsis")
-        detail.append("        ", style="dim")  # indent under timestamp
-        detail.append(f"{rec.project} · ", style="cyan")
-        detail.append(rec.action, style=action_style)
-        blocks.append(detail)
 
-    return Panel(Group(*blocks), title="Recent actions", border_style="magenta")
+def render_activity_panel(state: RunState) -> Panel:
+    blocks: list[Text] = []
+    active = _active_items(state)
+
+    if active:
+        blocks.append(Text("Active now", style="bold cyan"))
+        for project, item in active[:8]:
+            blocks.extend(_render_active_item(project, item))
+        if len(active) > 8:
+            blocks.append(Text(f"  … +{len(active) - 8} more active items", style="dim"))
+    else:
+        blocks.append(Text("Active now", style="bold cyan"))
+        blocks.append(Text("  no active items", style="dim"))
+
+    blocks.append(Text(""))
+    blocks.append(Text("Recent decisions", style="bold magenta"))
+    if state.actions:
+        for rec in list(state.actions)[:8]:
+            blocks.extend(_render_action_record(rec))
+    else:
+        blocks.append(Text("  no decisions yet", style="dim"))
+
+    return Panel(Group(*blocks), title="Activity", border_style="magenta", padding=(0, 1))
+
+
+def _render_project_block(p: ProjectUIState) -> list[Text]:
+    items_total = p.prs_total + p.issues_total
+    items_str = f"{p.items_done}/{items_total}" if items_total else str(p.items_done)
+    elapsed = (p.finished_at or time.time()) - p.started_at if p.started_at else 0
+    running_items = [
+        i for i in p.items.values()
+        if i.finished_at is None and i.stage not in ("queued",)
+    ]
+
+    title = Text(no_wrap=True, overflow="ellipsis")
+    title.append(_project_status_icon(p))
+    title.append(" ")
+    title.append(p.name, style="bold cyan" if p.status == "running" else "bold")
+    title.append(f"  {p.status}", style="dim")
+
+    counts = Text(no_wrap=True, overflow="ellipsis")
+    counts.append("  ")
+    counts.append(f"{items_str} items", style="white")
+    counts.append(f" · PRs {p.prs_total} · issues {p.issues_total}", style="dim")
+    counts.append(f" · {_fmt_duration(elapsed)}", style="dim")
+
+    active = Text(no_wrap=True, overflow="ellipsis")
+    active.append("  active ", style="dim")
+    if running_items:
+        pieces = []
+        for item in running_items[:3]:
+            pieces.append(f"{_item_label(item.item_type, item.number)} {item.stage}")
+        if len(running_items) > 3:
+            pieces.append(f"+{len(running_items) - 3}")
+        active.append(", ".join(pieces), style="white")
+    else:
+        active.append("—", style="dim")
+
+    return [title, counts, active]
+
+
+def _active_items(state: RunState) -> list[tuple[str, ItemUIState]]:
+    active: list[tuple[str, ItemUIState]] = []
+    for project in state.projects.values():
+        for item in project.items.values():
+            if item.finished_at is None and item.stage not in ("queued",):
+                active.append((project.name, item))
+    return sorted(active, key=lambda pair: pair[1].started_at)
+
+
+def _render_active_item(project: str, item: ItemUIState) -> list[Text]:
+    label = _item_label(item.item_type, item.number)
+    lines: list[Text] = []
+
+    head = Text(no_wrap=True, overflow="ellipsis")
+    head.append(f"  {label} ", style="bold")
+    head.append(f"{project}", style="cyan")
+    head.append(f" · {item.author}", style="dim")
+    head.append(f" · {item.stage}", style="yellow" if item.stage != "finished" else "dim")
+    lines.append(head)
+
+    title = Text(no_wrap=True, overflow="ellipsis")
+    title.append("    ")
+    title.append(item.title or "(untitled)", style="white")
+    lines.append(title)
+
+    gate = _comment_gate_line(item)
+    if gate is not None:
+        lines.append(gate)
+
+    if item.analyzers:
+        agents = Text(no_wrap=True, overflow="ellipsis")
+        agents.append("    agents ", style="dim")
+        for analyzer in item.analyzers.values():
+            agents.append(_analyzer_pill(analyzer))
+            agents.append(" ")
+        lines.append(agents)
+
+    return lines
+
+
+def _comment_gate_line(item: ItemUIState) -> Text | None:
+    gate = item.comment_gate
+    if gate.status == "idle":
+        return None
+
+    line = Text(no_wrap=True, overflow="ellipsis")
+    line.append("    comments ", style="dim")
+    if gate.status == "running":
+        line.append(f"checking {gate.candidates_count} new human activity", style="cyan")
+        return line
+    if gate.status == "error":
+        line.append("classifier error", style="red")
+        if gate.analyzer:
+            line.append(f" via {gate.analyzer}", style="dim")
+        if gate.error:
+            line.append(f" · {gate.error}", style="red")
+        return line
+
+    action = gate.action or "—"
+    style = _ACTION_STYLE.get(action, "white")
+    line.append(action, style=style)
+    if gate.confidence is not None:
+        line.append(f" {gate.confidence:.2f}", style="dim")
+    if gate.analyzer:
+        line.append(f" via {gate.analyzer}", style="dim")
+    if gate.reason:
+        line.append(f" · {gate.reason}", style=style if action == "ignore" else "white")
+    return line
+
+
+def _render_action_record(rec: ActionRecord) -> list[Text]:
+    label = _item_label(rec.item_type, rec.number)
+    verdict_style = _VERDICT_STYLE.get(rec.verdict or "", "white")
+    action_style = "red" if rec.action == "error" else "white"
+
+    head = Text(no_wrap=True, overflow="ellipsis")
+    head.append(f"  {fmt_clock(rec.ts)} ", style="dim")
+    head.append(f"{label} ", style="bold")
+    head.append(rec.verdict or "—", style=verdict_style)
+    head.append(f" · {rec.project}", style="cyan")
+
+    detail = Text(no_wrap=True, overflow="ellipsis")
+    detail.append("    ")
+    detail.append(rec.title or rec.action, style="white")
+
+    lines = [head, detail]
+
+    if rec.comment_action:
+        comment = Text(no_wrap=True, overflow="ellipsis")
+        comment.append("    comments ", style="dim")
+        comment_style = _ACTION_STYLE.get(rec.comment_action, "white")
+        comment.append(rec.comment_action, style=comment_style)
+        if rec.comment_confidence is not None:
+            comment.append(f" {rec.comment_confidence:.2f}", style="dim")
+        if rec.comment_analyzer:
+            comment.append(f" via {rec.comment_analyzer}", style="dim")
+        if rec.comment_reason:
+            comment.append(f" · {rec.comment_reason}", style=comment_style)
+        lines.append(comment)
+
+    action = Text(no_wrap=True, overflow="ellipsis")
+    action.append("    action ", style="dim")
+    action.append(rec.action, style=action_style)
+    lines.append(action)
+
+    return lines
 
 
 def render_log_tail(state: RunState) -> Panel:
     lines: list[Text] = []
     for ts, level, msg in list(state.log_tail):
-        t = time.strftime("%H:%M:%S", time.localtime(ts))
         style = {"WARNING": "yellow", "ERROR": "red", "DEBUG": "dim"}.get(level, "white")
-        line = Text()
-        line.append(f"{t} ", style="dim")
+        line = Text(no_wrap=True, overflow="ellipsis")
+        line.append(f"{fmt_clock(ts)} ", style="dim")
         line.append(f"{level:<7} ", style=style)
         line.append(msg, style=style if level in ("WARNING", "ERROR") else "white")
         lines.append(line)

@@ -25,12 +25,14 @@ Each tick:
 
 1. Loads projects from `projects/<name>/project.yaml`.
 2. Fetches open PRs and issues through the GitHub API.
-3. Normalizes existing GitHub activity and detects previous bot comments.
-4. For PRs, creates an ephemeral checkout of the PR head.
-5. Runs Codex CLI and Claude Code in parallel.
-6. Merges their reports. Codex drives the final recommendation; Claude is a
+3. Prepares a managed reference clone under `data/reference-repos/`.
+4. Normalizes existing GitHub activity and detects previous bot comments by
+   hidden markers.
+5. For PRs, creates an ephemeral checkout of the PR head.
+6. Runs Codex CLI and Claude Code in parallel.
+7. Merges their reports. Codex drives the final recommendation; Claude is a
    second opinion.
-7. Applies labels, posts a PR review or issue comment, and optionally merges.
+8. Applies labels, posts a PR review or issue comment, and optionally merges.
 
 Bot-authored comments include a hidden `github-reviewer:v1` marker. That marker
 is the only source of truth for recognizing bot output, which keeps same-account
@@ -38,6 +40,45 @@ human comments from being ignored accidentally.
 
 Runtime state lives in `data/reviewer.db`. Managed repository clones live in
 `data/reference-repos/`, and temporary PR checkouts live in `data/worktrees/`.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    A["supercronic / make run-once / make watch"] --> B["github-reviewer run"]
+    B --> C["Load config, projects, SQLite, EventBus"]
+    C --> D["Start per-tick budget"]
+    D --> E{"For each enabled project"}
+    E --> F["List open PRs and issues"]
+    F --> G["Prepare managed reference clone"]
+    G --> H{"Process items with a semaphore"}
+
+    H --> I["PR worker"]
+    I --> I1["Fetch PR details, activity, checks"]
+    I1 --> I2["Compute input fingerprint"]
+    I2 --> I3{"Unchanged input?"}
+    I3 -->|yes| I4["No-op or grace-period escalation"]
+    I3 -->|no| I5["Quick gates: skip / draft"]
+    I5 --> I6["Ephemeral PR checkout"]
+    I6 --> I7["gitleaks scan, files, CODEOWNERS, CI gates"]
+    I7 --> I8["Run Codex and Claude in parallel"]
+    I8 --> I9["Merge reports and decide action"]
+
+    H --> J["Issue worker"]
+    J --> J1["Fetch comments and activity"]
+    J1 --> J2["Compute input fingerprint"]
+    J2 --> J3{"Unchanged input?"}
+    J3 -->|yes| J4["No-op or grace-period escalation"]
+    J3 -->|no| J5["Run Codex and Claude in reference repo"]
+    J5 --> J6["Merge reports and decide action"]
+
+    I9 --> K["Outbox and hidden marker dedupe"]
+    J6 --> K
+    I4 --> K
+    J4 --> K
+    K --> L["GitHub labels, comments, reviews, merge"]
+    L --> M["Persist state in SQLite"]
+```
 
 ## Requirements
 
@@ -132,7 +173,8 @@ enabled: true
 ```
 
 The `repo` value must be a GitHub HTTPS clone URL. The reviewer always manages
-its own local clone under `data/reference-repos/`.
+its own local clone under `data/reference-repos/`. Directories whose names start
+with `_` or `.` are ignored, so `projects/_example` is only a template.
 
 ## Common Commands
 

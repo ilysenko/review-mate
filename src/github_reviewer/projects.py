@@ -54,10 +54,8 @@ class ProjectConfig(BaseModel):
     )
     analyzer: AnalyzersConfig = AnalyzersConfig()
     labels_prefix: str = "autoreview"
-    trusted_authors: list[str] = Field(default_factory=list)
     enabled: bool = True
     triggers_workflow_dispatch: str | None = None
-    stale_pr_days: int = 30
 
     @field_validator("repo")
     @classmethod

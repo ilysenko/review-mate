@@ -22,17 +22,10 @@ class BudgetConfig(BaseModel):
     per_day_max_tokens: int = 50_000_000
 
 
-class CronConfig(BaseModel):
-    full_schedule: str = "0 * * * *"
-    fasttick_schedule: str = "*/5 * * * *"
-    awaiting_tests_max_age_h: int = 24
-
-
 class GlobalConfig(BaseModel):
     dry_run: bool = True
     concurrency: ConcurrencyConfig = ConcurrencyConfig()
     budget: BudgetConfig = BudgetConfig()
-    cron: CronConfig = CronConfig()
 
 
 class Settings(BaseSettings):

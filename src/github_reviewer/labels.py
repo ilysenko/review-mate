@@ -16,8 +16,6 @@ class LabelSpec:
 
 # Hex without '#'. Categories share a hue; severities + risks ramp.
 PR_LABELS: tuple[LabelSpec, ...] = (
-    LabelSpec("autoreview/queued",          "ededed", "Bot has queued this PR for analysis"),
-    LabelSpec("autoreview/in-progress",     "fbca04", "Bot is currently analyzing this PR (cosmetic only)"),
     LabelSpec("autoreview/draft",           "c5def5", "Bot skipped: PR is in draft state"),
     LabelSpec("autoreview/awaiting-tests",  "fbca04", "Waiting for CI to complete before review"),
     LabelSpec("autoreview/tests-failed",    "d93f0b", "CI failed on this PR; bot will not review until green"),
@@ -32,7 +30,6 @@ PR_LABELS: tuple[LabelSpec, ...] = (
     LabelSpec("autoreview/needs-info",      "1d76db", "Bot asked the author for more information"),
     LabelSpec("autoreview/auto-merged",     "5319e7", "Bot auto-merged this PR"),
     LabelSpec("autoreview/dryrun-would-merge", "8a2be2", "Dry-run: bot would have auto-merged"),
-    LabelSpec("autoreview/stale",           "ededed", "PR has had no activity for a long time"),
     LabelSpec("autoreview/skip",            "ededed", "Manual marker: bot will ignore this PR"),
     LabelSpec("autoreview/error",           "b60205", "Bot errored on the last analysis attempt"),
 )

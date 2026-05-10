@@ -12,8 +12,3 @@ budget:
   per_tick_max_api_calls: 2000
   per_tick_max_tokens: 5000000
   per_day_max_tokens: 50000000
-
-cron:
-  full_schedule: "0 * * * *"
-  fasttick_schedule: "*/5 * * * *"
-  awaiting_tests_max_age_h: 24

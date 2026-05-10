@@ -17,12 +17,6 @@ risk_levels_for_automerge:
 # when a PR has no checks at all. Leave empty/null to skip dispatch.
 triggers_workflow_dispatch: null   # e.g. "ci.yml"
 
-# Bypass strict gating for these maintainers.
-trusted_authors: []
-
-# Stale-PR threshold (days) — bot adds autoreview/stale label past this.
-stale_pr_days: 30
-
 # Per-analyzer overrides. Both run in parallel; codex decides, claude is the
 # second opinion. Set model + reasoning level here per project.
 analyzer:

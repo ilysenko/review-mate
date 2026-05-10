@@ -275,7 +275,7 @@ Run: `make test` (= `uv run pytest tests/unit -q`).
 |-------------------|-----------------------------------------------------------------------------------------|
 | `make sync-auth`  | Copy host `~/.claude/.credentials.json` + `~/.codex/auth.json` into `./data/bot-home/`. |
 | `make build`      | `docker compose build`.                                                                 |
-| `make up`         | `docker compose up -d` — starts supercronic, which schedules ticks.                     |
+| `make up`         | `docker compose up -d --build` — rebuilds current code and starts supercronic ticks.    |
 | `make down`       | Stop the container.                                                                     |
 | `make logs`       | Tail container logs.                                                                    |
 | `make run-once`   | Interactive single-tick run with the full Rich live UI.                                 |
@@ -308,7 +308,7 @@ github-reviewer/
 ├── AGENTS.md                                    — this file
 ├── README.md                                    — user-facing quick start + safety policy
 ├── Dockerfile                                   — uv + python3.13, installs git, gh, gitleaks, supercronic, claude + codex (npm), tini
-├── Makefile                                     — operational helpers (sync-auth, build, up, run-once, test, lint…)
+├── Makefile                                     — operational helpers (sync-auth, build, up, run-once, watch, test, lint…)
 ├── docker-compose.yaml                          — single `reviewer` service; binds ./config, ./projects, ./data, ./data/bot-home
 ├── pyproject.toml                               — package metadata, deps (httpx, aiosqlite, pydantic, click, rich, tenacity), ruff/mypy/pytest config
 ├── uv.lock                                      — uv lockfile

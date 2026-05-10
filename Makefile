@@ -10,7 +10,7 @@ help:
 	@echo "  make sync-auth    Copy host Claude/Codex Pro OAuth into ./data/bot-home"
 	@echo "  make auth-doctor  Verify the container can call claude and codex"
 	@echo "  make build        docker compose build"
-	@echo "  make up           docker compose up -d (supercronic schedules ticks)"
+	@echo "  make up           build + docker compose up -d (supercronic schedules ticks)"
 	@echo "  make down         docker compose down"
 	@echo "  make logs         tail container logs"
 	@echo "  make run-once     interactive single-tick run with the live Rich UI"
@@ -31,7 +31,7 @@ build:
 	docker compose build
 
 up:
-	docker compose up -d
+	docker compose up -d --build
 
 down:
 	docker compose down
@@ -40,10 +40,10 @@ logs:
 	docker compose logs -f reviewer
 
 run-once:
-	docker compose run --rm -it reviewer github-reviewer run --mode=once
+	docker compose run --rm -it --build reviewer github-reviewer run --mode=once
 
 watch:
-	docker compose run --rm -it reviewer github-reviewer run --mode=watch --watch-interval=$(WATCH_INTERVAL)
+	docker compose run --rm -it --build reviewer github-reviewer run --mode=watch --watch-interval=$(WATCH_INTERVAL)
 
 test:
 	uv run pytest tests/unit -q

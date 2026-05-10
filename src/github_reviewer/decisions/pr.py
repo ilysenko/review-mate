@@ -350,12 +350,24 @@ def decide_after_analysis(ctx: PRPostAnalysisCtx) -> PRAction:
                 labels_to_add=[label(p, "needs-human"), *fork_labels],
                 labels_to_remove=[label(p, "needs-info"), label(p, "auto-merged")],
                 review=ReviewSpec(
-                    body="## Bot — awaiting author response\n\n" + summary.strip()
+                    body=(
+                        "## Bot review: maintainer review required\n\n"
+                        "🔵 **Recommendation**: `maintainer review required`\n"
+                        "**Risk level**: `needs-info`\n\n"
+                        "The bot already asked for author input and no new answer "
+                        "was detected.\n\n"
+                        + summary.strip()
+                    )
                 ),
                 reason="needs-info but bot already asked; escalating to human",
             )
-        body = "## Bot triage: more information needed\n\n" + "\n".join(
-            f"- {q}" for q in questions
+        body = (
+            "## Bot review: author input required\n\n"
+            "🔵 **Recommendation**: `author input required`\n"
+            "**Risk level**: `needs-info`\n\n"
+            "Ask the author for clarification before deciding whether to merge.\n\n"
+            "### Questions for the author\n\n"
+            + "\n".join(f"- {q}" for q in questions)
         )
         return PRAction(
             final_state="awaiting_author",
@@ -416,7 +428,7 @@ def decide_after_analysis(ctx: PRPostAnalysisCtx) -> PRAction:
             reason=f"auto-merge: {verdict}",
         )
 
-    # auto-merge would have happened but dry-run (or fork without override).
+    # auto-merge would have happened, but dry-run is enabled.
     if auto_merge_allowed and ctx.dry_run:
         return PRAction(
             final_state="reviewed",
@@ -426,13 +438,15 @@ def decide_after_analysis(ctx: PRPostAnalysisCtx) -> PRAction:
             reason=f"dry-run; would have auto-merged ({verdict})",
         )
 
-    # Verdict says low/trivial but auto_merge disabled or fork blocks: just label + comment.
+    # Low-risk result, but project/fork policy leaves the final merge to a maintainer.
     return PRAction(
         final_state="reviewed",
         final_verdict=verdict,
         labels_to_add=[risk_label, *fork_labels],
         labels_to_remove=[label(p, "needs-human")],
-        review=ReviewSpec(body=_render_summary_comment(merged), event="COMMENT"),
+        review=ReviewSpec(
+            body=_render_manual_merge_comment(merged, ctx), event="COMMENT"
+        ),
         reason=(
             f"risk={verdict}; auto-merge not allowed by config"
             + (" (fork)" if ctx.is_fork and not ctx.project.allow_fork_automerge else "")
@@ -450,29 +464,106 @@ _VERDICT_EMOJI = {
     "needs-info": "🔵",
 }
 
+_RECOMMENDATION_BY_VERDICT = {
+    "trivial": (
+        "merge recommended",
+        "This looks safe to merge after the usual maintainer checks.",
+    ),
+    "low": (
+        "merge recommended",
+        "This looks safe to merge after the usual maintainer checks.",
+    ),
+    "medium": (
+        "maintainer review required",
+        "Review this before merging; the risk is non-trivial.",
+    ),
+    "high": (
+        "merge not recommended yet",
+        "Do not merge until the flagged risks are addressed.",
+    ),
+    "needs-info": (
+        "author input required",
+        "Ask the author for clarification before deciding whether to merge.",
+    ),
+}
 
-def _verdict_line(merged: MergedPRReport) -> str:
+
+def _recommendation_for(
+    merged: MergedPRReport,
+    *,
+    recommendation: str | None = None,
+    recommendation_detail: str | None = None,
+) -> tuple[str, str]:
     primary = merged.primary
     if primary is None:
-        return "**Verdict**: _no analyzer report_"
-    emoji = _VERDICT_EMOJI.get(primary.verdict, "•")
-    bits = [f"{emoji} **Verdict**: `{primary.verdict}`"]
-    if merged.secondary is not None and merged.secondary.verdict != primary.verdict:
-        bits.append(f"_(second opinion: `{merged.secondary.verdict}`)_")
-    return " · ".join(bits)
+        return (
+            recommendation or "maintainer review required",
+            recommendation_detail or "No analyzer produced a parseable report.",
+        )
+    default, default_detail = _RECOMMENDATION_BY_VERDICT[primary.verdict]
+    return recommendation or default, recommendation_detail or default_detail
 
 
-def _render_summary_comment(merged: MergedPRReport) -> str:
+def _recommendation_block(
+    merged: MergedPRReport,
+    *,
+    recommendation: str | None = None,
+    recommendation_detail: str | None = None,
+    automation_note: str | None = None,
+) -> list[str]:
     primary = merged.primary
+    rec, detail = _recommendation_for(
+        merged,
+        recommendation=recommendation,
+        recommendation_detail=recommendation_detail,
+    )
     if primary is None:
-        return "## Bot review\n\n_No analyzer report._"
+        lines = [f"⚪ **Recommendation**: `{rec}`", "", detail]
+    else:
+        emoji = _VERDICT_EMOJI.get(primary.verdict, "•")
+        lines = [
+            f"{emoji} **Recommendation**: `{rec}`",
+            f"**Risk level**: `{primary.verdict}`",
+        ]
+        if (
+            merged.secondary is not None
+            and merged.secondary.verdict != primary.verdict
+        ):
+            lines.append(f"**Second opinion risk**: `{merged.secondary.verdict}`")
+        lines += ["", detail]
+    if automation_note:
+        lines += ["", f"**Automation**: {automation_note}"]
+    return lines
+
+
+def _render_summary_comment(
+    merged: MergedPRReport,
+    *,
+    recommendation: str | None = None,
+    recommendation_detail: str | None = None,
+    automation_note: str | None = None,
+) -> str:
+    rec, _ = _recommendation_for(
+        merged,
+        recommendation=recommendation,
+        recommendation_detail=recommendation_detail,
+    )
+    primary = merged.primary
     body: list[str] = [
-        "## Bot review",
+        f"## Bot review: {rec}",
         "",
-        _verdict_line(merged),
-        "",
-        primary.summary.strip(),
+        *_recommendation_block(
+            merged,
+            recommendation=recommendation,
+            recommendation_detail=recommendation_detail,
+            automation_note=automation_note,
+        ),
     ]
+    if primary is None:
+        body += ["", "_No analyzer report._"]
+        return "\n".join(body)
+
+    body += ["", primary.summary.strip()]
     if primary.risks:
         body += ["", "### Risks", ""] + [f"- {r}" for r in primary.risks]
     if primary.questions:
@@ -486,14 +577,45 @@ def _render_summary_comment(merged: MergedPRReport) -> str:
     return "\n".join(body)
 
 
+def _forced_review_recommendation(ctx: PRPostAnalysisCtx) -> tuple[str, str]:
+    if ctx.has_codeowners_match:
+        return (
+            "maintainer review required",
+            "CODEOWNERS matched, so the bot will not auto-merge this PR.",
+        )
+    return (
+        "maintainer review required",
+        "The analyzers disagreed enough that a human should make the merge call.",
+    )
+
+
+def _automation_note_for_manual_review(ctx: PRPostAnalysisCtx) -> str | None:
+    if ctx.is_fork and not ctx.project.allow_fork_automerge:
+        return "The bot did not merge because this PR comes from a fork."
+    if not ctx.project.auto_merge:
+        return "The bot did not merge because auto-merge is disabled for this project."
+    return None
+
+
 def _render_full_review(merged: MergedPRReport, ctx: PRPostAnalysisCtx) -> str:
-    body = [_render_summary_comment(merged)]
+    recommendation = None
+    recommendation_detail = None
+    if merged.divergence_escalated or ctx.has_codeowners_match:
+        recommendation, recommendation_detail = _forced_review_recommendation(ctx)
+
+    body = [
+        _render_summary_comment(
+            merged,
+            recommendation=recommendation,
+            recommendation_detail=recommendation_detail,
+        )
+    ]
     if merged.secondary is not None:
         body += [
             "",
             "<details><summary>Second opinion (Claude)</summary>",
             "",
-            f"**Verdict**: `{merged.secondary.verdict}`",
+            f"**Risk level**: `{merged.secondary.verdict}`",
             "",
             merged.secondary.summary.strip(),
         ]
@@ -516,8 +638,21 @@ def _render_full_review(merged: MergedPRReport, ctx: PRPostAnalysisCtx) -> str:
 
 
 def _render_dryrun_comment(merged: MergedPRReport) -> str:
-    base = _render_summary_comment(merged)
-    return (
-        "🔁 **Dry-run mode**: bot would have auto-merged this PR but `dry_run` is on.\n\n"
-        + base
+    return _render_summary_comment(
+        merged,
+        recommendation="merge recommended",
+        recommendation_detail=(
+            "This looks safe to merge after the usual maintainer checks."
+        ),
+        automation_note="Dry-run mode is enabled, so the bot did not merge.",
+    )
+
+
+def _render_manual_merge_comment(
+    merged: MergedPRReport,
+    ctx: PRPostAnalysisCtx,
+) -> str:
+    return _render_summary_comment(
+        merged,
+        automation_note=_automation_note_for_manual_review(ctx),
     )

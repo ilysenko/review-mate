@@ -174,8 +174,31 @@ def parse_issue_result(text: str) -> IssueAnalyzerResult | None:
     obj = extract_json(text)
     if obj is None:
         return None
+    obj = _normalize_issue_payload(obj)
     try:
         return IssueAnalyzerResult.model_validate(obj)
     except ValidationError as e:
         logger.warning("Issue analyzer JSON failed schema: %s", e)
         return None
+
+
+def _normalize_issue_payload(obj: dict) -> dict:
+    """Make common LLM shape slips non-fatal without changing decisions.
+
+    Issue analyzers sometimes return ``summary: null`` for ``action=answered``
+    because the public reply lives in ``suggested_reply``. The bot can still act
+    safely in that case, so synthesize a maintainer summary instead of treating
+    the whole analyzer result as failed.
+    """
+
+    out = dict(obj)
+    summary = out.get("summary")
+    if not isinstance(summary, str) or not summary.strip():
+        suggested_reply = out.get("suggested_reply")
+        if isinstance(suggested_reply, str) and suggested_reply.strip():
+            out["summary"] = suggested_reply.strip()
+        else:
+            out["summary"] = "Analyzer did not provide a maintainer summary."
+    if out.get("missing_info") is None:
+        out["missing_info"] = []
+    return out

@@ -41,7 +41,7 @@ $EDITOR projects/my-repo/prompts/*.md
 make sync-auth        # populate ./data/bot-home with OAuth tokens (one-time)
 make build            # docker compose build
 make auth-doctor      # confirms claude + codex run inside the container
-make up               # docker compose up -d (supercronic schedules: hourly + 5-min)
+make up               # build + docker compose up -d (supercronic schedules: hourly + 5-min)
 make logs             # tail
 ```
 
@@ -49,7 +49,7 @@ Interactive single-tick run with the full Rich live UI:
 
 ```bash
 make run-once
-# = docker compose run --rm -it reviewer github-reviewer run --mode=once
+# = docker compose run --rm -it --build reviewer github-reviewer run --mode=once
 ```
 
 ## Commands

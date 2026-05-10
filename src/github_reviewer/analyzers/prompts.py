@@ -56,13 +56,15 @@ code block, exactly matching this shape:
   "missing_info": ["specific items the reporter must provide"],
   "action": "needs-info | needs-human | answered",
   "suggested_reply": "if action=answered, the English reply to post; else null",
-  "summary": "Markdown body for the maintainer, posted verbatim on GitHub"
+  "summary": "Markdown body for the maintainer, posted verbatim on GitHub; always a string, never null"
 }
 ```
 
 `summary` formatting rules — these are posted **verbatim** to the GitHub
 issue, so make them readable:
 
+- `summary` is required for every action. For `action=answered`, a short
+  maintainer-facing summary is enough, but it must still be a non-empty string.
 - Multi-paragraph Markdown. Separate paragraphs with `\\n\\n` (two newlines).
 - Lead with one short paragraph (≤ 3 sentences) framing the problem.
 - Then a `**What the reporter is saying**` block (1-2 sentences).

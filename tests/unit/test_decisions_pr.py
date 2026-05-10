@@ -132,6 +132,11 @@ def test_post_analysis_medium_forces_needs_human():
     a = decide_after_analysis(ctx)
     assert "autoreview/needs-human" in a.labels_to_add
     assert a.merge is False
+    assert a.review is not None
+    assert "## Bot review: maintainer review required" in a.review.body
+    assert "**Recommendation**: `maintainer review required`" in a.review.body
+    assert "**Risk level**: `medium`" in a.review.body
+    assert "**Verdict**" not in a.review.body
 
 
 def test_post_analysis_trivial_auto_merges_when_allowed():
@@ -149,6 +154,11 @@ def test_post_analysis_trivial_auto_merges_when_allowed():
     a = decide_after_analysis(ctx)
     assert a.merge is True
     assert "autoreview/auto-merged" in a.labels_to_add
+    assert a.review is not None
+    assert "## Bot review: merge recommended" in a.review.body
+    assert "**Recommendation**: `merge recommended`" in a.review.body
+    assert "**Risk level**: `trivial`" in a.review.body
+    assert "**Verdict**" not in a.review.body
 
 
 def test_post_analysis_dryrun_does_not_merge():
@@ -167,6 +177,9 @@ def test_post_analysis_dryrun_does_not_merge():
     a = decide_after_analysis(ctx)
     assert a.merge is False
     assert "autoreview/dryrun-would-merge" in a.labels_to_add
+    assert a.review is not None
+    assert "**Recommendation**: `merge recommended`" in a.review.body
+    assert "Dry-run mode is enabled" in a.review.body
 
 
 def test_post_analysis_codeowners_forces_human():
@@ -185,6 +198,9 @@ def test_post_analysis_codeowners_forces_human():
     a = decide_after_analysis(ctx)
     assert a.merge is False
     assert "autoreview/needs-human" in a.labels_to_add
+    assert a.review is not None
+    assert "**Recommendation**: `maintainer review required`" in a.review.body
+    assert "CODEOWNERS matched" in a.review.body
 
 
 def test_post_analysis_fork_blocks_automerge():
@@ -202,6 +218,9 @@ def test_post_analysis_fork_blocks_automerge():
     )
     a = decide_after_analysis(ctx)
     assert a.merge is False
+    assert a.review is not None
+    assert "**Recommendation**: `merge recommended`" in a.review.body
+    assert "comes from a fork" in a.review.body
 
 
 def test_failed_ci_labels_tests_failed():
@@ -252,3 +271,7 @@ def test_needs_info_enters_awaiting_author():
     a = decide_after_analysis(ctx)
     assert a.final_state == "awaiting_author"
     assert "autoreview/needs-info" in a.labels_to_add
+    assert a.review is not None
+    assert "## Bot review: author input required" in a.review.body
+    assert "**Recommendation**: `author input required`" in a.review.body
+    assert "**Risk level**: `needs-info`" in a.review.body

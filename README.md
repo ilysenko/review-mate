@@ -1,7 +1,10 @@
-# github-reviewer
+# GitHub Review Mate
 
-`github-reviewer` is a containerized GitHub bot that reviews open pull requests
-and triages open issues on a schedule. It runs two local agentic CLIs in
+![GitHub Review Mate live UI](assets/screenshot.png)
+
+GitHub Review Mate is a containerized GitHub bot that reviews open pull requests
+and triages open issues on a schedule. The CLI command is still
+`github-reviewer`. It runs two local agentic CLIs in
 parallel, OpenAI Codex CLI and Claude Code, compares their structured outputs,
 and then leaves useful GitHub-side state: labels, PR reviews, issue replies, and
 optional auto-merge actions.
@@ -25,14 +28,15 @@ Each tick:
 
 1. Loads projects from `projects/<name>/project.yaml`.
 2. Fetches open PRs and issues through the GitHub API.
-3. Prepares a managed reference clone under `data/reference-repos/`.
-4. Normalizes existing GitHub activity and detects previous bot comments by
+3. Syncs the bot's GitHub labels if the token has write access.
+4. Prepares a managed reference clone under `data/reference-repos/`.
+5. Normalizes existing GitHub activity and detects previous bot comments by
    hidden markers.
-5. For PRs, creates an ephemeral checkout of the PR head.
-6. Runs Codex CLI and Claude Code in parallel.
-7. Merges their reports. Codex drives the final recommendation; Claude is a
+6. For PRs, creates an ephemeral checkout of the PR head.
+7. Runs Codex CLI and Claude Code in parallel.
+8. Merges their reports. Codex drives the final recommendation; Claude is a
    second opinion.
-8. Applies labels, posts a PR review or issue comment, and optionally merges.
+9. Applies labels, posts a PR review or issue comment, and optionally merges.
 
 Bot-authored comments include a hidden `github-reviewer:v1` marker. That marker
 is the only source of truth for recognizing bot output, which keeps same-account
@@ -50,32 +54,33 @@ flowchart TD
     C --> D["Start per-tick budget"]
     D --> E{"For each enabled project"}
     E --> F["List open PRs and issues"]
-    F --> G["Prepare managed reference clone"]
-    G --> H{"Process items with a semaphore"}
+    F --> G["Sync bot labels"]
+    G --> H["Prepare managed reference clone"]
+    H --> I{"Process items with a semaphore"}
 
-    H --> I["PR worker"]
-    I --> I1["Fetch PR details, activity, checks"]
-    I1 --> I2["Compute input fingerprint"]
-    I2 --> I3{"Unchanged input?"}
-    I3 -->|yes| I4["No-op or grace-period escalation"]
-    I3 -->|no| I5["Quick gates: skip / draft"]
-    I5 --> I6["Ephemeral PR checkout"]
-    I6 --> I7["gitleaks scan, files, CODEOWNERS, CI gates"]
-    I7 --> I8["Run Codex and Claude in parallel"]
-    I8 --> I9["Merge reports and decide action"]
+    I --> I1["PR worker"]
+    I1 --> I2["Fetch PR details, activity, checks"]
+    I2 --> I3["Compute input fingerprint"]
+    I3 --> I4{"Unchanged input?"}
+    I4 -->|yes| I5["No-op or grace-period escalation"]
+    I4 -->|no| I6["Quick gates: skip / draft"]
+    I6 --> I7["Ephemeral PR checkout"]
+    I7 --> I8["gitleaks scan, files, CODEOWNERS, CI gates"]
+    I8 --> I9["Run Codex and Claude in parallel"]
+    I9 --> I10["Merge reports and decide action"]
 
-    H --> J["Issue worker"]
-    J --> J1["Fetch comments and activity"]
-    J1 --> J2["Compute input fingerprint"]
-    J2 --> J3{"Unchanged input?"}
-    J3 -->|yes| J4["No-op or grace-period escalation"]
-    J3 -->|no| J5["Run Codex and Claude in reference repo"]
-    J5 --> J6["Merge reports and decide action"]
+    I --> J1["Issue worker"]
+    J1 --> J2["Fetch comments and activity"]
+    J2 --> J3["Compute input fingerprint"]
+    J3 --> J4{"Unchanged input?"}
+    J4 -->|yes| J5["No-op or grace-period escalation"]
+    J4 -->|no| J6["Run Codex and Claude in reference repo"]
+    J6 --> J7["Merge reports and decide action"]
 
-    I9 --> K["Outbox and hidden marker dedupe"]
-    J6 --> K
-    I4 --> K
-    J4 --> K
+    I10 --> K["Outbox and hidden marker dedupe"]
+    J7 --> K
+    I5 --> K
+    J5 --> K
     K --> L["GitHub labels, comments, reviews, merge"]
     L --> M["Persist state in SQLite"]
 ```
@@ -83,12 +88,44 @@ flowchart TD
 ## Requirements
 
 - Docker and Docker Compose.
-- A GitHub PAT for the bot account.
+- A GitHub personal access token for the bot account.
 - Claude Code installed and logged in on the host.
 - OpenAI Codex CLI installed and logged in on the host.
 
 The bot does not need LLM API keys. It uses your existing Claude Code and Codex
 CLI OAuth sessions, copied into an isolated bot home under `./data/bot-home/`.
+
+## GitHub Token
+
+Create a token from GitHub's
+[personal access token settings](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens).
+Use a **fine-grained personal access token** when possible:
+
+- Resource owner: the user or organization that owns the repositories.
+- Repository access: **Only selected repositories**, then select every repo in
+  `projects/*/project.yaml`.
+- Repository permissions:
+
+| Permission      | Access | Why Review Mate needs it |
+|-----------------|--------|---------------------------|
+| Metadata        | Read   | Required by GitHub for repository API access. |
+| Contents        | Read   | Clone over HTTPS and read `CODEOWNERS`; use **Write** only if `auto_merge: true`. |
+| Pull requests   | Write  | List/read PRs and create PR reviews. |
+| Issues          | Write  | Read issues, add issue/PR comments, and manage labels. |
+| Checks          | Read   | Read check runs before reviewing or merging. |
+| Actions         | Read   | Read workflow runs; use **Write** only if `triggers_workflow_dispatch` is enabled or you want the bot to approve first-time-contributor fork workflows. |
+
+The token cannot grant permissions the token owner does not already have. If
+your organization blocks fine-grained tokens, or if the Checks API fails for
+your setup, use a classic PAT with the `repo` scope as the fallback.
+
+GitHub's permission references are here:
+[fine-grained PAT permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens),
+[labels](https://docs.github.com/rest/issues/labels),
+[PR reviews](https://docs.github.com/en/rest/pulls/reviews),
+[PR merge](https://docs.github.com/en/rest/pulls/pulls),
+[workflow dispatch](https://docs.github.com/en/rest/actions/workflows), and
+[check runs](https://docs.github.com/en/rest/checks/runs).
 
 ## Quick Start
 
@@ -100,7 +137,7 @@ cp config/config.example.yaml config/config.yaml
 cp -r projects/_example projects/my-repo
 ```
 
-2. Edit `.env`:
+2. Generate a GitHub token with the permissions above, then edit `.env`:
 
 ```dotenv
 GITHUB_TOKEN=ghp_your_bot_token
@@ -128,7 +165,8 @@ codex login
 make sync-auth
 ```
 
-5. Verify the container can call both CLIs:
+5. Run the read-only doctor. It checks Docker CLI auth, config, clone access,
+   and GitHub read permissions for every enabled project:
 
 ```bash
 make auth-doctor
@@ -180,7 +218,7 @@ with `_` or `.` are ignored, so `projects/_example` is only a template.
 
 ```bash
 make sync-auth      # copy Claude/Codex OAuth files into ./data/bot-home
-make auth-doctor    # verify both CLIs work inside Docker
+make auth-doctor    # read-only check of CLIs, config, clone access, GitHub reads
 make run-once       # one interactive tick with the Rich live UI
 make watch          # foreground watch loop, Ctrl+C to stop
 make up             # build and start the scheduled service
@@ -197,7 +235,8 @@ github-reviewer run --mode=full
 github-reviewer run --mode=fasttick
 github-reviewer run --mode=once
 github-reviewer run --mode=watch --watch-interval=300
-github-reviewer ensure-labels
+github-reviewer auth-doctor
+github-reviewer ensure-labels    # optional manual label repair
 github-reviewer status
 ```
 
@@ -213,6 +252,16 @@ github-reviewer status
   action, and input fingerprint.
 - Existing bot comments are recognized only by the hidden `github-reviewer:v1`
   marker.
+- `ensure-labels` is optional; normal runs sync canonical labels before
+  processing a project.
+
+## Auth Doctor Notes
+
+`make auth-doctor` is intentionally read-only. It verifies the paths the bot
+uses for reading repositories, PRs, issues, checks, workflow runs, comments, and
+clone access. It does not post test comments, create PR reviews, dispatch
+workflows, approve workflow runs, or merge a PR, so it reports those write
+permissions as not live-tested.
 
 ## Troubleshooting
 
@@ -229,7 +278,9 @@ Run:
 make auth-doctor
 ```
 
-If it fails, log in again on the host and run `make sync-auth`.
+If only the CLI checks fail, log in again on the host and run `make sync-auth`.
+If a repository check fails, fix `GITHUB_TOKEN` access or the matching
+`projects/<name>/project.yaml`.
 
 ### A repository cannot be cloned
 

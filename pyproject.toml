@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "github-reviewer"
 version = "0.1.0"
-description = "Hourly-cron auto-reviewer for GitHub PRs and issues, driven by Claude Code + OpenAI Codex agentic CLIs."
+description = "GitHub Review Mate: an hourly-cron auto-reviewer for GitHub PRs and issues, driven by Claude Code + OpenAI Codex agentic CLIs."
 readme = "README.md"
 requires-python = ">=3.13,<3.14"
 dependencies = [

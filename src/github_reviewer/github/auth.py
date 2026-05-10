@@ -20,5 +20,5 @@ class PATAuth:
             "Authorization": f"Bearer {self._token}",
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "github-reviewer/0.1",
+            "User-Agent": "github-review-mate/0.1",
         }

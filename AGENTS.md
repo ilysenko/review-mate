@@ -2,9 +2,10 @@
 
 ## Overview
 
-`github-reviewer` is an **hourly-cron auto-reviewer for GitHub Pull Requests
-and Issues**. It is a containerised Python service that, on every tick, fans
-out across configured repositories, fetches open PRs/issues, runs **two
+`github-reviewer` (public name: **GitHub Review Mate**) is an **hourly-cron
+auto-reviewer for GitHub Pull Requests and Issues**. It is a containerised
+Python service that, on every tick, fans out across configured repositories,
+fetches open PRs/issues, runs **two
 agentic CLIs in parallel** — **Claude Code** (`claude --print`) and **OpenAI
 Codex** (`codex exec`) — inside a repo checkout, then merges their structured
 verdicts and acts on the GitHub side (label, comment, review, optionally
@@ -21,7 +22,9 @@ Key design points:
   two analyzers disagree by **≥ 2 risk bands**, the item is auto-escalated to
   `autoreview/needs-human`.
 - **State lives in SQLite** (`data/reviewer.db`); GitHub labels mirror state
-  on the issue/PR for human visibility.
+  on the issue/PR for human visibility. Normal runs sync canonical labels at
+  project startup, so `ensure-labels` is a manual repair command rather than a
+  required setup step.
 - **Repositories are always cloned by the bot.** Project configs use a full
   GitHub HTTPS clone URL such as `repo: https://github.com/owner/repo.git`;
   managed reference checkouts live in `data/reference-repos/`.
@@ -65,6 +68,7 @@ orchestrator._run_one_tick
                   │
                   ├─ full/once/watch: list open PRs + issues
                   ├─ fasttick: re-poll PRs in awaiting_tests/tests_failed
+                  ├─ labels.sync_labels
                   ├─ workspace/cloner.ensure_reference_repo
                   ├─ build enabled analyzers from project.yaml
                   └─ per-item fan-out
@@ -208,12 +212,13 @@ treated as agent role specs and rendered with `string.Template` substitution
 |----------------------|-----------------------------------------------------------------------------------------------------------------------|
 | `__init__.py`        | Package version (`0.1.0`).                                                                                            |
 | `__main__.py`        | `python -m github_reviewer` entry point → `cli.main`.                                                                 |
-| `cli.py`             | Click CLI: `run` (with `--mode`, `--watch-interval`, `--dry-run`), `ensure-labels`, `status`. Bootstraps logging + bus + asyncio loop. |
+| `cli.py`             | Click CLI: `run` (with `--mode`, `--watch-interval`, `--dry-run`), `auth-doctor`, `ensure-labels`, `status`. Bootstraps logging + bus + asyncio loop. |
+| `doctor.py`          | Read-only auth/config/repository preflight for `auth-doctor`: checks Claude/Codex CLIs, GitHub token, clone access, labels, and sample API endpoints. |
 | `orchestrator.py`    | Top-level run loop: setup, watch loop, budget, orphan-lock reclaim, project/item semaphores, managed reference clone, run lifecycle events. |
 | `settings.py`        | `pydantic_settings` envs (`GITHUB_TOKEN`, `GH_REVIEWER_*` paths, log level) + `GlobalConfig`; exposes DB, worktree, and reference-repo paths. |
 | `projects.py`        | Loads each `projects/<name>/project.yaml` → `ProjectConfig`, plus the five prompt Markdowns into a frozen `Prompts`.  |
 | `budget.py`          | Thread-safe per-tick + per-day budget tracker with circuit breaker; tripped state halts further work.                 |
-| `labels.py`          | Canonical `autoreview/*` label set (PR + issue) + idempotent `ensure_labels(client, owner, repo)`.                    |
+| `labels.py`          | Canonical bot label set (PR + issue), prefix scoping, cheap `sync_labels()`, and idempotent `ensure_labels()`.        |
 | `logging_setup.py`   | Rich-handler stdlib logging + `BusHandler` so log lines appear in the live UI.                                        |
 
 #### `src/github_reviewer/analyzers/`
@@ -306,7 +311,7 @@ Run: `make test` (= `uv run pytest tests/unit -q`).
 | `make logs`       | Tail container logs.                                                                    |
 | `make run-once`   | Interactive single-tick run with the full Rich live UI.                                 |
 | `make watch`      | Foreground watch loop with the Rich live UI (`WATCH_INTERVAL=...`).                     |
-| `make auth-doctor`| Verify both CLIs work inside the container.                                             |
+| `make auth-doctor`| Build/run the container auth doctor; checks CLI auth and read-only GitHub access.       |
 | `make test`       | `uv run pytest tests/unit -q`.                                                          |
 | `make lint`       | `uv run ruff check src tests`.                                                          |
 
@@ -318,8 +323,9 @@ github-reviewer run --mode=fasttick    # cheap re-poll of awaiting_tests items
 github-reviewer run --mode=once        # one-shot, Rich live UI
 github-reviewer run --mode=watch       # foreground loop with Rich live UI
 github-reviewer run --dry-run          # force-override config dry_run
+github-reviewer auth-doctor            # read-only auth/config/repo/API preflight
 github-reviewer status                 # print SQLite summary tables
-github-reviewer ensure-labels          # idempotently create canonical labels in every repo
+github-reviewer ensure-labels          # optional manual canonical-label repair
 ```
 
 ### Cron (`crontab`)
@@ -336,6 +342,8 @@ github-reviewer/
 ├── AGENTS.md                                    — this file
 ├── README.md                                    — public quick start, safety model, onboarding, troubleshooting
 ├── LICENSE                                      — MIT License
+├── assets/
+│   └── screenshot.png                           — README screenshot of the Rich live UI
 ├── Dockerfile                                   — uv + python3.13, installs git, gh, gitleaks, supercronic, claude + codex (npm), tini
 ├── Makefile                                     — operational helpers (sync-auth, build, up, run-once, watch, test, lint…)
 ├── docker-compose.yaml                          — single `reviewer` service; binds ./config, ./projects, ./data, ./data/bot-home
@@ -371,12 +379,13 @@ github-reviewer/
 │   └── github_reviewer/
 │       ├── __init__.py                          — package version
 │       ├── __main__.py                          — `python -m github_reviewer` → cli.main
-│       ├── cli.py                               — Click commands: run / ensure-labels / status
+│       ├── cli.py                               — Click commands: run / auth-doctor / ensure-labels / status
+│       ├── doctor.py                            — read-only auth/config/repository/API preflight checks
 │       ├── orchestrator.py                      — setup, watch loop, project + item fan-out, reference clones, run lifecycle
 │       ├── settings.py                          — env (pydantic-settings) + YAML GlobalConfig + runtime paths
 │       ├── projects.py                          — load project.yaml + prompts/*.md → LoadedProject
 │       ├── budget.py                            — per-tick + per-day token / API-call guard with circuit breaker
-│       ├── labels.py                            — canonical `autoreview/*` labels + ensure_labels()
+│       ├── labels.py                            — canonical labels + prefix scoping + sync_labels()/ensure_labels()
 │       ├── logging_setup.py                     — Rich logging + EventBus log forwarder
 │       │
 │       ├── analyzers/
@@ -430,8 +439,10 @@ github-reviewer/
 │       ├── test_activity_markers.py             — hidden markers, same-login human detection, idempotency keys
 │       ├── test_cloner.py                       — managed reference path + non-interactive git auth env behavior
 │       ├── test_decisions_pr.py                 — gate ordering + edge cases
+│       ├── test_doctor.py                       — auth-doctor report status aggregation
 │       ├── test_extract_json.py                 — JSON extraction robustness
 │       ├── test_fingerprints.py                 — input fingerprint stability around bot-owned labels
+│       ├── test_labels.py                       — canonical label prefixing and cheap sync behavior
 │       ├── test_merger.py                       — Codex/Claude reconciliation + divergence escalation
 │       ├── test_outbound.py                     — outbox adoption of hidden-marker bot comments
 │       ├── test_project_config.py               — GitHub HTTPS repo URL project config

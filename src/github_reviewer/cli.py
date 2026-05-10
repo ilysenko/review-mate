@@ -1,4 +1,4 @@
-"""Click CLI: run / status / ensure-labels."""
+"""Click CLI: run / auth-doctor / status / ensure-labels."""
 
 from __future__ import annotations
 
@@ -10,9 +10,10 @@ import click
 from rich.console import Console
 from rich.table import Table
 
+from .doctor import render_doctor_report, run_auth_doctor
 from .github.auth import PATAuth
 from .github.client import GitHubClient
-from .labels import ensure_labels
+from .labels import sync_labels
 from .logging_setup import setup_logging
 from .orchestrator import (
     WATCH_INTERVAL_DEFAULT_S,
@@ -94,8 +95,30 @@ async def _ensure_labels_async(settings) -> None:
     async with GitHubClient(auth) as gh:
         for p in projects:
             click.echo(f"Ensuring labels in {p.config.repo_full_name} …")
-            await ensure_labels(gh, p.config.owner, p.config.repo_name)
+            created, updated = await sync_labels(
+                gh,
+                p.config.owner,
+                p.config.repo_name,
+                prefix=p.config.labels_prefix,
+            )
+            click.echo(f"  created={created} updated={updated}")
     click.echo("Done.")
+
+
+@main.command("auth-doctor")
+@click.option(
+    "--skip-clis",
+    is_flag=True,
+    help="Only check config, GitHub token, repositories, and GitHub read permissions.",
+)
+def auth_doctor(skip_clis: bool) -> None:
+    """Verify CLI auth plus read-only GitHub access for every configured repo."""
+
+    settings = get_settings()
+    setup_logging(settings.log_level, bus=None)
+    report = asyncio.run(run_auth_doctor(settings, check_clis=not skip_clis))
+    render_doctor_report(report)
+    sys.exit(report.exit_code)
 
 
 @main.command()

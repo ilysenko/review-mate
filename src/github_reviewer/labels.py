@@ -15,6 +15,8 @@ class LabelSpec:
 
 
 # Hex without '#'. Categories share a hue; severities + risks ramp.
+DEFAULT_LABEL_PREFIX = "autoreview"
+
 PR_LABELS: tuple[LabelSpec, ...] = (
     LabelSpec("autoreview/draft",           "c5def5", "Bot skipped: PR is in draft state"),
     LabelSpec("autoreview/awaiting-tests",  "fbca04", "Waiting for CI to complete before review"),
@@ -50,15 +52,62 @@ ISSUE_LABELS: tuple[LabelSpec, ...] = (
 )
 
 
-def all_labels() -> tuple[LabelSpec, ...]:
+def _scope_label(spec: LabelSpec, prefix: str) -> LabelSpec:
+    if prefix == DEFAULT_LABEL_PREFIX:
+        return spec
+    base = f"{DEFAULT_LABEL_PREFIX}/"
+    name = spec.name
+    if name.startswith(base):
+        name = f"{prefix}/{name.removeprefix(base)}"
+    return LabelSpec(name, spec.color, spec.description)
+
+
+def all_labels(prefix: str = DEFAULT_LABEL_PREFIX) -> tuple[LabelSpec, ...]:
     seen: dict[str, LabelSpec] = {}
     for spec in (*PR_LABELS, *ISSUE_LABELS):
-        seen[spec.name] = spec
+        scoped = _scope_label(spec, prefix)
+        seen[scoped.name] = scoped
     return tuple(seen.values())
 
 
-async def ensure_labels(client: GitHubClient, owner: str, repo: str) -> None:
+async def ensure_labels(
+    client: GitHubClient,
+    owner: str,
+    repo: str,
+    *,
+    prefix: str = DEFAULT_LABEL_PREFIX,
+) -> None:
     """Idempotently create/update every canonical label in the given repo."""
 
-    for spec in all_labels():
+    for spec in all_labels(prefix):
         await client.ensure_label(owner, repo, spec.name, spec.color, spec.description)
+
+
+async def sync_labels(
+    client: GitHubClient,
+    owner: str,
+    repo: str,
+    *,
+    prefix: str = DEFAULT_LABEL_PREFIX,
+) -> tuple[int, int]:
+    """Create missing labels and patch changed colors/descriptions.
+
+    Returns ``(created, updated)``. Unlike ``ensure_labels()``, this lists labels
+    once and only writes when the repository actually needs a change.
+    """
+
+    existing = {label.name: label for label in await client.list_repo_labels(owner, repo)}
+    created = 0
+    updated = 0
+    for spec in all_labels(prefix):
+        current = existing.get(spec.name)
+        if current is None:
+            await client.create_label(owner, repo, spec.name, spec.color, spec.description)
+            created += 1
+            continue
+        color = (current.color or "").lower().removeprefix("#")
+        description = current.description or ""
+        if color != spec.color.lower() or description != spec.description:
+            await client.update_label(owner, repo, spec.name, spec.color, spec.description)
+            updated += 1
+    return created, updated

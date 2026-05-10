@@ -14,6 +14,7 @@ from .analyzers.codex_runner import CodexAnalyzer
 from .budget import Budget
 from .github.auth import PATAuth
 from .github.client import GitHubClient
+from .labels import sync_labels
 from .projects import LoadedProject, load_all_projects
 from .settings import GlobalConfig, Settings
 from .state.db import init_db
@@ -264,6 +265,36 @@ async def _process_project(
     await bus.emit(
         ProjectStarted(name=project_name, prs_total=len(prs), issues_total=len(issues))
     )
+
+    try:
+        labels_created, labels_updated = await sync_labels(
+            gh,
+            owner,
+            repo_name,
+            prefix=loaded.config.labels_prefix,
+        )
+        if labels_created or labels_updated:
+            await bus.emit(
+                LogLine(
+                    level="INFO",
+                    message=(
+                        f"[{project_name}] labels synced "
+                        f"(created={labels_created}, updated={labels_updated})"
+                    ),
+                )
+            )
+    except Exception as exc:
+        logger.warning("label sync failed for %s: %s", project_name, exc)
+        await bus.emit(
+            LogLine(
+                level="WARNING",
+                message=(
+                    f"[{project_name}] label sync failed; "
+                    "comments/reviews may still work, labels may not: "
+                    f"{exc}"
+                ),
+            )
+        )
 
     cloner = Cloner(settings.worktrees_dir(), settings.reference_repos_dir())
     await bus.emit(

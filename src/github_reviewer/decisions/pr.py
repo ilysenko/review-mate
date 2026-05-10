@@ -351,7 +351,7 @@ def decide_after_analysis(ctx: PRPostAnalysisCtx) -> PRAction:
                 labels_to_remove=[label(p, "needs-info"), label(p, "auto-merged")],
                 review=ReviewSpec(
                     body=(
-                        "## Bot review: maintainer review required\n\n"
+                        "## Review Mate: maintainer review required\n\n"
                         "🔵 **Recommendation**: `maintainer review required`\n"
                         "**Risk level**: `needs-info`\n\n"
                         "The bot already asked for author input and no new answer "
@@ -362,7 +362,7 @@ def decide_after_analysis(ctx: PRPostAnalysisCtx) -> PRAction:
                 reason="needs-info but bot already asked; escalating to human",
             )
         body = (
-            "## Bot review: author input required\n\n"
+            "## Review Mate: author input required\n\n"
             "🔵 **Recommendation**: `author input required`\n"
             "**Risk level**: `needs-info`\n\n"
             "Ask the author for clarification before deciding whether to merge.\n\n"
@@ -550,7 +550,7 @@ def _render_summary_comment(
     )
     primary = merged.primary
     body: list[str] = [
-        f"## Bot review: {rec}",
+        f"## Review Mate: {rec}",
         "",
         *_recommendation_block(
             merged,

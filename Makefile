@@ -8,7 +8,7 @@ REVIEWER_GID ?= $(shell id -g)
 help:
 	@echo "Common targets:"
 	@echo "  make sync-auth    Copy host Claude/Codex Pro OAuth into ./data/bot-home"
-	@echo "  make auth-doctor  Verify the container can call claude and codex"
+	@echo "  make auth-doctor  Verify Docker CLI auth and read-only GitHub access"
 	@echo "  make build        docker compose build"
 	@echo "  make up           build + docker compose up -d (supercronic schedules ticks)"
 	@echo "  make down         docker compose down"
@@ -22,10 +22,7 @@ sync-auth:
 	REVIEWER_UID=$(REVIEWER_UID) REVIEWER_GID=$(REVIEWER_GID) bin/sync-auth.sh
 
 auth-doctor:
-	@echo "→ claude inside container"
-	docker compose run --rm reviewer claude -p "say only the word OK"
-	@echo "→ codex inside container"
-	docker compose run --rm reviewer codex exec "say only the word OK"
+	docker compose run --rm --build reviewer github-reviewer auth-doctor
 
 build:
 	docker compose build

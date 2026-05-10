@@ -15,9 +15,11 @@ from .models import (
     CheckRun,
     Issue,
     IssueComment,
+    Label,
     PullRequest,
     PullRequestReview,
     PullRequestReviewComment,
+    Repo,
     WorkflowRun,
 )
 
@@ -162,6 +164,10 @@ class GitHubClient:
 
     # ---------- PRs ----------
 
+    async def get_repo(self, owner: str, repo: str) -> Repo:
+        resp = await self._request("GET", f"/repos/{owner}/{repo}")
+        return Repo.model_validate(resp.json())
+
     async def list_open_prs(self, owner: str, repo: str) -> list[PullRequest]:
         path = f"/repos/{owner}/{repo}/pulls"
         out: list[PullRequest] = []
@@ -284,6 +290,12 @@ class GitHubClient:
 
     # ---------- Labels ----------
 
+    async def list_repo_labels(self, owner: str, repo: str) -> list[Label]:
+        out: list[Label] = []
+        async for entry in self._paginate(f"/repos/{owner}/{repo}/labels"):
+            out.append(Label.model_validate(entry))
+        return out
+
     async def add_labels(
         self, owner: str, repo: str, number: int, labels: list[str]
     ) -> None:
@@ -316,25 +328,45 @@ class GitHubClient:
         description: str,
     ) -> None:
         try:
-            await self._request(
-                "POST",
-                f"/repos/{owner}/{repo}/labels",
-                json={"name": name, "color": color, "description": description},
-            )
+            await self.create_label(owner, repo, name, color, description)
         except GitHubError as e:
             if e.status == 422:
                 # already exists; patch color/description for consistency
-                await self._request(
-                    "PATCH",
-                    f"/repos/{owner}/{repo}/labels/{name}",
-                    json={
-                        "new_name": name,
-                        "color": color,
-                        "description": description,
-                    },
-                )
+                await self.update_label(owner, repo, name, color, description)
             else:
                 raise
+
+    async def create_label(
+        self,
+        owner: str,
+        repo: str,
+        name: str,
+        color: str,
+        description: str,
+    ) -> None:
+        await self._request(
+            "POST",
+            f"/repos/{owner}/{repo}/labels",
+            json={"name": name, "color": color, "description": description},
+        )
+
+    async def update_label(
+        self,
+        owner: str,
+        repo: str,
+        name: str,
+        color: str,
+        description: str,
+    ) -> None:
+        await self._request(
+            "PATCH",
+            f"/repos/{owner}/{repo}/labels/{name}",
+            json={
+                "new_name": name,
+                "color": color,
+                "description": description,
+            },
+        )
 
     # ---------- Checks / Workflow runs ----------
 
@@ -350,13 +382,30 @@ class GitHubClient:
     async def list_workflow_runs_for_sha(
         self, owner: str, repo: str, sha: str
     ) -> list[WorkflowRun]:
+        return await self.list_workflow_runs(owner, repo, head_sha=sha)
+
+    async def list_workflow_runs(
+        self,
+        owner: str,
+        repo: str,
+        *,
+        head_sha: str | None = None,
+        limit: int | None = None,
+    ) -> list[WorkflowRun]:
         out: list[WorkflowRun] = []
+        params: dict[str, Any] = {}
+        if head_sha:
+            params["head_sha"] = head_sha
+        if limit is not None:
+            params["per_page"] = min(max(limit, 1), 100)
         async for entry in self._paginate(
             f"/repos/{owner}/{repo}/actions/runs",
-            {"head_sha": sha},
+            params,
             key="workflow_runs",
         ):
             out.append(WorkflowRun.model_validate(entry))
+            if limit is not None and len(out) >= limit:
+                break
         return out
 
     async def approve_workflow_run(

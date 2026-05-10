@@ -56,7 +56,7 @@ def _analyzer_pill(a: AnalyzerState) -> Text:
 def render_header(state: RunState) -> Panel:
     elapsed = (state.finished_at or time.time()) - state.started_at if state.started_at else 0
     line = Text()
-    line.append("GitHub Auto-Reviewer", style="bold")
+    line.append("GitHub Review Mate", style="bold")
     line.append(f"  •  mode={state.mode}", style="dim")
     line.append(f"  •  elapsed {_fmt_duration(elapsed)}", style="dim")
     line.append(f"  •  items {state.items_processed}", style="white")

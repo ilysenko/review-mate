@@ -136,7 +136,7 @@ def decide_after_analysis(ctx: IssueDecisionCtx) -> IssueAction:
             ],
             comment_body=_render_triage_comment(
                 ctx.merged,
-                header="Bot triage — possible duplicate",
+                header="Review Mate triage — possible duplicate",
                 lead=(
                     f"This may be a duplicate of #{primary.duplicate_of}. "
                     "Maintainer should confirm."
@@ -152,7 +152,7 @@ def decide_after_analysis(ctx: IssueDecisionCtx) -> IssueAction:
             labels_to_add=[label(p, "needs-human"), *base_labels],
             comment_body=_render_triage_comment(
                 ctx.merged,
-                header="Bot triage — needs human review",
+                header="Review Mate triage — needs human review",
                 lead="_The two analyzers disagreed on action; escalated for safety._",
             ),
             reason="analyzer divergence",
@@ -174,7 +174,7 @@ def decide_after_analysis(ctx: IssueDecisionCtx) -> IssueAction:
                 ],
                 comment_body=_render_triage_comment(
                     ctx.merged,
-                    header="Bot — awaiting reporter response",
+                    header="Review Mate — awaiting reporter response",
                     lead=(
                         "_Bot wanted more information but had nothing concrete "
                         "to ask, or the reporter has not answered a previous "
@@ -212,7 +212,7 @@ def decide_after_analysis(ctx: IssueDecisionCtx) -> IssueAction:
                 *base_labels,
             ],
             comment_body=_render_triage_comment(
-                ctx.merged, header="Bot triage — needs human review"
+                ctx.merged, header="Review Mate triage — needs human review"
             ),
             reason="needs-human",
         )

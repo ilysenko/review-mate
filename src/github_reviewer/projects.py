@@ -35,6 +35,30 @@ class CodexSpec(BaseModel):
     timeout_s: int = 600
 
 
+class CommentClassifierCodexSpec(BaseModel):
+    """Cheap Codex CLI pass used only to classify new human comments."""
+
+    model: str | None = "gpt-5.4-mini"
+    reasoning_effort: Literal["minimal", "low", "medium", "high"] | None = "low"
+    timeout_s: int = 60
+
+
+class CommentClassifierClaudeSpec(BaseModel):
+    """Fallback Claude Code CLI pass for comment classification."""
+
+    model: str | None = "claude-sonnet-4-6"
+    effort: Literal["low", "medium", "high", "xhigh", "max"] | None = "low"
+    timeout_s: int = 60
+
+
+class CommentClassifierConfig(BaseModel):
+    enabled: bool = True
+    primary: Literal["codex", "claude"] = "codex"
+    fallback: Literal["claude", "codex", "none"] = "claude"
+    codex: CommentClassifierCodexSpec = CommentClassifierCodexSpec()
+    claude: CommentClassifierClaudeSpec = CommentClassifierClaudeSpec()
+
+
 class AnalyzersConfig(BaseModel):
     claude: ClaudeSpec = ClaudeSpec()
     codex: CodexSpec = CodexSpec()
@@ -53,6 +77,7 @@ class ProjectConfig(BaseModel):
         default_factory=lambda: ["trivial", "low"]
     )
     analyzer: AnalyzersConfig = AnalyzersConfig()
+    comment_classifier: CommentClassifierConfig = CommentClassifierConfig()
     labels_prefix: str = "autoreview"
     enabled: bool = True
     triggers_workflow_dispatch: str | None = None

@@ -4,10 +4,14 @@ from datetime import UTC, datetime
 
 from github_reviewer.github.activity import (
     Marker,
+    activity_cursor_json,
     append_marker,
+    cursor_actionable_parts,
     human_fingerprint_parts,
     idempotency_key,
+    new_or_updated_human_activities,
     normalize_issue_activities,
+    parse_activity_cursor,
     parse_marker,
     strip_markers,
 )
@@ -102,3 +106,35 @@ def test_idempotency_key_is_body_agnostic_for_same_input() -> None:
     )
 
     assert first == second
+
+
+def test_activity_cursor_tracks_actionable_parts() -> None:
+    activities = normalize_issue_activities(
+        [
+            _comment(1, "alice", "real answer"),
+            _comment(2, "alice", "thanks"),
+        ]
+    )
+
+    cursor = activity_cursor_json(activities, actionable_parts=["issue_comment:1"])
+
+    assert parse_activity_cursor(cursor)["issue_comment"] == 2
+    assert cursor_actionable_parts(cursor) == ["issue_comment:1"]
+
+
+def test_new_or_updated_human_activities_uses_cursor() -> None:
+    activities = normalize_issue_activities(
+        [
+            _comment(1, "alice", "old"),
+            _comment(2, "alice", "new"),
+        ]
+    )
+    cursor = activity_cursor_json([activities[0]], actionable_parts=[])
+
+    candidates = new_or_updated_human_activities(
+        activities,
+        cursor_json=cursor,
+        last_processed_at=None,
+    )
+
+    assert [a.fingerprint_part for a in candidates] == ["issue_comment:2"]

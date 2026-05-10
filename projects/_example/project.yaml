@@ -32,6 +32,21 @@ analyzer:
     fallback_model: claude-sonnet-4-6   # used when the primary is overloaded; null disables.
     timeout_s: 600
 
+# Cheap anti-spam gate for new human comments. It uses the same CLI OAuth
+# sessions as the main analyzers; no API keys are needed.
+comment_classifier:
+  enabled: true
+  primary: codex                   # codex | claude
+  fallback: claude                 # claude | codex | none
+  codex:
+    model: gpt-5.4-mini
+    reasoning_effort: low
+    timeout_s: 60
+  claude:
+    model: claude-sonnet-4-6
+    effort: low
+    timeout_s: 60
+
 labels_prefix: autoreview         # all bot labels are namespaced under this.
 
 enabled: true

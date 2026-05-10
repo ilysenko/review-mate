@@ -23,7 +23,6 @@ from ..decisions.issue import (
 from ..github.activity import (
     Activity,
     activity_cursor_json,
-    human_fingerprint_parts,
     normalize_issue_activities,
     stable_fingerprint,
 )
@@ -39,6 +38,7 @@ from ..ui.events import (
     LogLine,
 )
 from ..workspace.secrets import redact
+from .comment_gate import evaluate_comment_gate
 from .context import WorkerContext
 from .outbound import post_issue_comment_once
 
@@ -116,8 +116,19 @@ async def _process_issue_inner(
     issue = summary
     comments = await ctx.gh.list_issue_comments(owner, repo, issue.number)
     activities = normalize_issue_activities(comments)
+    comment_gate = await evaluate_comment_gate(
+        ctx,
+        item_type="issue",
+        item_number=issue.number,
+        prior=prior,
+        activities=activities,
+        workdir=ctx.reference_repo_path,
+    )
     input_fingerprint = _issue_input_fingerprint(
-        issue, activities, labels_prefix=project.config.labels_prefix
+        issue,
+        activities,
+        labels_prefix=project.config.labels_prefix,
+        actionable_parts=comment_gate.actionable_parts,
     )
 
     same = _same_input_action(ctx, issue, prior, input_fingerprint)
@@ -129,7 +140,9 @@ async def _process_issue_inner(
             same,
             activities,
             input_fingerprint=input_fingerprint,
+            actionable_parts=comment_gate.actionable_parts,
             touch_processed_at=is_escalation,
+            touch_activity_at=comment_gate.consumed_human_activity,
             waiting_since=None if is_escalation else (prior.waiting_since if prior else None),
         )
 
@@ -145,7 +158,12 @@ async def _process_issue_inner(
     pre = pre_analysis_gate(decision_ctx)
     if pre is not None:
         return await _execute(
-            ctx, issue, pre, activities, input_fingerprint=input_fingerprint
+            ctx,
+            issue,
+            pre,
+            activities,
+            input_fingerprint=input_fingerprint,
+            actionable_parts=comment_gate.actionable_parts,
         )
 
     # Run analyzers (no clone needed for issues; they triage from text).
@@ -176,7 +194,12 @@ async def _process_issue_inner(
     decision_ctx.merged = merged
     action = decide_after_analysis(decision_ctx)
     return await _execute(
-        ctx, issue, action, activities, input_fingerprint=input_fingerprint
+        ctx,
+        issue,
+        action,
+        activities,
+        input_fingerprint=input_fingerprint,
+        actionable_parts=comment_gate.actionable_parts,
     )
 
 
@@ -185,9 +208,18 @@ def _now() -> str:
 
 
 def _issue_input_fingerprint(
-    issue: Issue, activities: list[Activity], *, labels_prefix: str
+    issue: Issue,
+    activities: list[Activity],
+    *,
+    labels_prefix: str,
+    actionable_parts: list[str] | None = None,
 ) -> str:
     bot_label_prefix = f"{labels_prefix}/"
+    human_activity = (
+        sorted(set(actionable_parts))
+        if actionable_parts is not None
+        else [a.fingerprint_part for a in activities if a.is_human]
+    )
     return stable_fingerprint(
         {
             "title": issue.title,
@@ -197,7 +229,7 @@ def _issue_input_fingerprint(
                 for label in issue.labels
                 if not label.name.startswith(bot_label_prefix)
             ),
-            "human_activity": human_fingerprint_parts(activities),
+            "human_activity": human_activity,
         }
     )
 
@@ -233,7 +265,7 @@ def _same_input_action(
     return IssueAction(
         final_state=prior.state,
         final_verdict=prior.last_verdict,
-        reason="input unchanged; no new human activity",
+        reason="input unchanged; no actionable human activity",
     )
 
 
@@ -302,7 +334,9 @@ async def _execute(
     activities: list[Activity],
     *,
     input_fingerprint: str,
+    actionable_parts: list[str],
     touch_processed_at: bool = True,
+    touch_activity_at: bool = False,
     waiting_since: str | None = None,
 ) -> bool:
     project_name = ctx.project.config.name
@@ -354,10 +388,13 @@ async def _execute(
         last_verdict=action.final_verdict,
         last_action=outbound_error or action.reason or "noop",
         last_input_fingerprint=input_fingerprint,
-        last_activity_cursor_json=activity_cursor_json(activities),
+        last_activity_cursor_json=activity_cursor_json(
+            activities,
+            actionable_parts=actionable_parts,
+        ),
         waiting_since=next_waiting_since,
         last_outbound_key=last_outbound_key,
-        touch_processed_at=touch_processed_at,
+        touch_processed_at=touch_processed_at or touch_activity_at,
     )
     await ctx.bus.emit(
         ItemFinished(

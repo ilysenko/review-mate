@@ -27,12 +27,14 @@ class ClaudeAnalyzer:
         model: str | None = None,
         effort: str | None = None,
         fallback_model: str | None = None,
+        max_turns: int = 30,
         binary: str = "claude",
         extra_args: tuple[str, ...] = (),
     ) -> None:
         self.model = model
         self.effort = effort
         self.fallback_model = fallback_model
+        self.max_turns = max_turns
         self.binary = binary
         self.extra_args = extra_args
 
@@ -52,7 +54,7 @@ class ClaudeAnalyzer:
             "--print",
             "--output-format", "text",
             "--permission-mode", "bypassPermissions",
-            "--max-turns", "30",
+            "--max-turns", str(self.max_turns),
         ]
         if self.model:
             cmd.extend(["--model", self.model])

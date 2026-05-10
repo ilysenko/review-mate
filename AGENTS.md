@@ -17,7 +17,8 @@ Key design points:
 - **No LLM API keys.** Both CLIs authenticate via existing **Claude Pro /
   Codex Pro** OAuth tokens, copied from the host into an isolated bot `HOME`
   at `./data/bot-home/` by `make sync-auth`. This keeps the bot's CLI history
-  out of the developer's personal one.
+  out of the developer's personal one. The low-cost comment classifier also
+  uses these CLIs, not OpenAI/Anthropic API keys.
 - **Codex's verdict drives the action; Claude is a second opinion.** If the
   two analyzers disagree by **≥ 2 risk bands**, the item is auto-escalated to
   `autoreview/needs-human`.
@@ -30,11 +31,15 @@ Key design points:
   managed reference checkouts live in `data/reference-repos/`.
 - **Safety first:** gitleaks scans PR checkouts before the diff is sent to
   analyzers; raw diffs with secret hits are never sent to Codex or Claude.
-  Analyzer subprocesses run with `GITHUB_TOKEN` scrubbed from env, so the
-  agents physically cannot push or call the GitHub API as the bot. Git clone
-  and fetch use the PAT through a non-interactive git extraheader. PRs from
-  forks and PRs touching `CODEOWNERS` paths never auto-merge. `dry_run: true`
-  is the default.
+  Analyzer subprocesses run with GitHub and LLM API key env vars scrubbed, so
+  the agents physically cannot push, call the GitHub API as the bot, or use
+  accidental host API keys. Git clone and fetch use the PAT through a
+  non-interactive git extraheader. PRs from forks and PRs touching
+  `CODEOWNERS` paths never auto-merge. `dry_run: true` is the default.
+- **Comment spam gate:** new/edited human comments are first classified by a
+  cheap Codex CLI pass (`gpt-5.4-mini`, low effort by default) with Claude
+  CLI fallback. Low-signal comments update the activity cursor but do not
+  change the actionable fingerprint or trigger a full review.
 - **Budget circuit breaker** caps per-tick API calls and per-tick / per-day
   tokens; exceeding any cap halts the rest of the run gracefully.
 
@@ -82,8 +87,9 @@ workers/pr_worker.process_pr
     ├─ snapshot prior item state, then acquire DB lock
     ├─ fetch full PR, comments, reviews, review comments, checks, workflow runs
     ├─ normalize activity and parse hidden github-reviewer:v1 markers
-    ├─ compute input fingerprint from head SHA, human activity, checks, labels
-    ├─ same fingerprint? no-op, or 48h needs-info grace escalation
+    ├─ classify new/edited human activity with the comment classifier
+    ├─ compute actionable fingerprint from head SHA, actionable activity, checks, labels
+    ├─ same actionable fingerprint? no-op, or 48h needs-info grace escalation
     ├─ quick gates: manual skip / draft
     ├─ workspace/cloner.clone_pr from managed reference repo
     ├─ gitleaks scan cloned tree
@@ -106,8 +112,9 @@ workers/issue_worker.process_issue
     ├─ snapshot prior item state, then acquire DB lock
     ├─ fetch comments
     ├─ normalize activity and parse hidden github-reviewer:v1 markers
-    ├─ compute input fingerprint from title, body, human activity, labels
-    ├─ same fingerprint? no-op, or 48h needs-info grace escalation
+    ├─ classify new/edited human activity with the comment classifier
+    ├─ compute actionable fingerprint from title, body, actionable activity, labels
+    ├─ same actionable fingerprint? no-op, or 48h needs-info grace escalation
     ├─ pre-analysis gate: manual skip
     ├─ render issue prompt with project prompt template
     ├─ run Codex + Claude in parallel inside the managed reference repo
@@ -152,7 +159,7 @@ workers/issue_worker.process_issue
 |------------------|-----------------------------------------|-----------------------------------------------------------------|
 | Process env      | `.env` + container env                  | `GITHUB_TOKEN`, `GITHUB_BOT_LOGIN`, `LOG_LEVEL`, `GH_REVIEWER_*` paths |
 | Global runtime   | `config/config.yaml`                    | `dry_run`, concurrency, budgets                              |
-| Per-project      | `projects/<name>/project.yaml`          | GitHub HTTPS repo URL, merge policy, risk bands, analyzer models |
+| Per-project      | `projects/<name>/project.yaml`          | GitHub HTTPS repo URL, merge policy, risk bands, analyzer models, comment-classifier models |
 | Per-project text | `projects/<name>/prompts/*.md`          | prompt templates for the two agentic CLIs                       |
 
 Settings are loaded by `pydantic-settings` (`settings.py`) for env vars and
@@ -171,6 +178,10 @@ container; the Python code here is the orchestrator.
 |------------|-----------|------------------------------------|-------------------------------------------------|
 | Claude     | `claude --print --output-format text --permission-mode bypassPermissions --max-turns 30` | `analyzers/claude_runner.py` | `$HOME/.claude/.credentials.json` (Claude Pro) |
 | Codex      | `codex exec --skip-git-repo-check --cd <workdir>` | `analyzers/codex_runner.py` | `$HOME/.codex/auth.json` (Codex Pro) |
+
+The comment classifier is not a third API integration. It is a short prompt
+sent through the same wrappers: Codex runs with `--ephemeral --sandbox
+read-only --ignore-rules`, and Claude fallback uses `--max-turns 3`.
 
 Both wrappers implement the `Analyzer` protocol from `analyzers/base.py`:
 
@@ -226,6 +237,7 @@ treated as agent role specs and rendered with `string.Template` substitution
 | File              | Responsibility                                                                                                       |
 |-------------------|----------------------------------------------------------------------------------------------------------------------|
 | `base.py`         | `Analyzer` protocol, `AnalyzerRawResult`, `PRAnalyzerResult` / `IssueAnalyzerResult` schemas, `extract_json`, `run_subprocess` helper, `scrubbed_env` (drops GitHub tokens). |
+| `comment_classifier.py` | CLI-based classifier for new/edited human comments; emits `ignore/substantive/answered_question/requested_review/reported_fix/question_to_bot/needs_human`. |
 | `claude_runner.py`| Runs `claude --print --output-format text --permission-mode bypassPermissions --max-turns 30 [--model …] [--effort …] [--fallback-model …]`, prompt fed via stdin. |
 | `codex_runner.py` | Runs `codex exec --skip-git-repo-check --cd <workdir> [--model …] [-c model_reasoning_effort=…] <prompt>`.           |
 | `prompts.py`      | `render_pr_prompt` / `render_issue_prompt` — `Template.safe_substitute` + appends `REQUIRED_PR_JSON` / `REQUIRED_ISSUE_JSON` schema reminder. |
@@ -246,16 +258,17 @@ decision module never calls GitHub.
 
 | File              | Responsibility                                                                                                     |
 |-------------------|--------------------------------------------------------------------------------------------------------------------|
+| `comment_gate.py` | Shared anti-spam gate: finds new/edited human activity, runs the CLI classifier, and returns actionable activity parts. |
 | `context.py`      | `WorkerContext` dataclass: handles to settings, repo (DB), gh client, cloner, project, analyzers, bus, run_id.     |
 | `outbound.py`     | Idempotent GitHub comment/review posting through hidden `github-reviewer:v1` markers and SQLite `outbox_actions`.  |
-| `pr_worker.py`    | End-to-end PR processing: lock → fetch activity/checks → fingerprint → clone → secrets/CODEOWNERS/CI gates → render prompt → run analyzers → merge → decide → execute → persist → emit events. |
-| `issue_worker.py` | End-to-end issue processing: lock → fetch activity → fingerprint → render prompt → run analyzers in the reference repo → merge → decide → execute → persist. |
+| `pr_worker.py`    | End-to-end PR processing: lock → fetch activity/checks → comment gate → actionable fingerprint → clone → secrets/CODEOWNERS/CI gates → render prompt → run analyzers → merge → decide → execute → persist → emit events. |
+| `issue_worker.py` | End-to-end issue processing: lock → fetch activity → comment gate → actionable fingerprint → render prompt → run analyzers in the reference repo → merge → decide → execute → persist. |
 
 #### `src/github_reviewer/github/`
 
 | File         | Responsibility                                                                                            |
 |--------------|-----------------------------------------------------------------------------------------------------------|
-| `activity.py`| Normalizes issue/PR activity, parses hidden bot markers, computes input fingerprints and idempotency keys. |
+| `activity.py`| Normalizes issue/PR activity, parses hidden bot markers, tracks activity cursors/actionable parts, and computes idempotency keys. |
 | `auth.py`    | `GitHubAuth` protocol; `PATAuth` for the bot PAT today. Designed so a GitHub App auth can drop in later.  |
 | `client.py`  | Async REST client over `httpx` with rate-limit-aware retry/backoff; counts every call into the budget.   |
 | `models.py`  | Loose Pydantic models (`extra=ignore`) for PRs, issues, comments, reviews, checks, workflow runs, etc. |
@@ -288,9 +301,11 @@ decision module never calls GitHub.
 |------------------------------|---------------------------------------------------------------------------|
 | `test_activity_markers.py`   | Hidden marker behavior, same-login human detection, idempotency keys. |
 | `test_cloner.py`             | Managed reference path + non-interactive git auth env behavior.           |
+| `test_comment_classifier.py` | Comment-classifier JSON parsing and validation.                           |
 | `test_decisions_pr.py`       | PR decision ladder gates and post-analysis branching.                     |
 | `test_extract_json.py`       | JSON extraction from messy CLI output (fenced + brace-balanced fallback). |
-| `test_fingerprints.py`       | Input fingerprint stability around bot-owned labels.                      |
+| `test_fingerprints.py`       | Actionable input fingerprint stability around labels, comments, PR heads. |
+| `test_labels.py`             | Canonical label prefixing and cheap sync behavior.                        |
 | `test_merger.py`             | Codex/Claude reconciliation + divergence escalation.                      |
 | `test_outbound.py`           | Outbox adoption of hidden-marker bot comments.                            |
 | `test_project_config.py`     | GitHub HTTPS repo URL project config.                                     |
@@ -391,6 +406,7 @@ github-reviewer/
 │       ├── analyzers/
 │       │   ├── __init__.py
 │       │   ├── base.py                          — Analyzer protocol, JSON schemas, extract_json, run_subprocess, scrubbed_env
+│       │   ├── comment_classifier.py            — cheap CLI classifier for new/edited human comments
 │       │   ├── claude_runner.py                 — wraps `claude --print` (Pro OAuth via $HOME/.claude/.credentials.json)
 │       │   ├── codex_runner.py                  — wraps `codex exec` (Pro OAuth via $HOME/.codex/auth.json)
 │       │   ├── prompts.py                       — render_pr_prompt / render_issue_prompt + REQUIRED_*_JSON tail
@@ -404,6 +420,7 @@ github-reviewer/
 │       │
 │       ├── workers/                             — execute decisions against GitHub
 │       │   ├── __init__.py
+│       │   ├── comment_gate.py                  — shared actionable-comment anti-spam gate
 │       │   ├── context.py                       — WorkerContext dataclass (handles to settings, repo, gh, analyzers, bus)
 │       │   ├── outbound.py                      — idempotent comment/review posting via hidden markers + outbox
 │       │   ├── pr_worker.py                     — end-to-end PR processing (lock, clone, analyze, decide, act, persist)
@@ -438,10 +455,11 @@ github-reviewer/
 │       ├── __init__.py
 │       ├── test_activity_markers.py             — hidden markers, same-login human detection, idempotency keys
 │       ├── test_cloner.py                       — managed reference path + non-interactive git auth env behavior
+│       ├── test_comment_classifier.py           — classifier JSON parsing and validation
 │       ├── test_decisions_pr.py                 — gate ordering + edge cases
 │       ├── test_doctor.py                       — auth-doctor report status aggregation
 │       ├── test_extract_json.py                 — JSON extraction robustness
-│       ├── test_fingerprints.py                 — input fingerprint stability around bot-owned labels
+│       ├── test_fingerprints.py                 — actionable input fingerprint stability around labels/comments/PR heads
 │       ├── test_labels.py                       — canonical label prefixing and cheap sync behavior
 │       ├── test_merger.py                       — Codex/Claude reconciliation + divergence escalation
 │       ├── test_outbound.py                     — outbox adoption of hidden-marker bot comments
@@ -471,7 +489,8 @@ github-reviewer/
   Action. Workers execute the action.
 - **Subprocess hygiene.** Use `analyzers.base.run_subprocess` and
   `scrubbed_env()` for any external CLI; `GITHUB_TOKEN` / `GH_TOKEN` /
-  `GITHUB_AUTH_TOKEN` must never leak into agent processes.
+  `GITHUB_AUTH_TOKEN` / `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` must never leak
+  into agent processes.
 - **Budget-aware.** Every GitHub call must go through `GitHubClient` so the
   `Budget` counter sees it. Long-running work checks `budget.is_tripped`
   before continuing.

@@ -16,6 +16,7 @@ It is built for maintainers who want a steady first-pass reviewer that can:
 - ask authors or reporters for missing information;
 - answer straightforward usage questions from the repository context;
 - avoid duplicate comments across repeated runs;
+- ignore low-signal human comments like "ok", "thanks", or "I'll think about it";
 - keep humans in charge for risky, unclear, forked, or CODEOWNERS-covered PRs.
 
 The default mode is safe: `dry_run: true`, no auto-merge, GitHub token removed
@@ -32,11 +33,13 @@ Each tick:
 4. Prepares a managed reference clone under `data/reference-repos/`.
 5. Normalizes existing GitHub activity and detects previous bot comments by
    hidden markers.
-6. For PRs, creates an ephemeral checkout of the PR head.
-7. Runs Codex CLI and Claude Code in parallel.
-8. Merges their reports. Codex drives the final recommendation; Claude is a
+6. Classifies new/edited human comments with a cheap Codex/Claude CLI pass so
+   acknowledgements and noise do not trigger full review.
+7. For PRs, creates an ephemeral checkout of the PR head when a review is needed.
+8. Runs Codex CLI and Claude Code in parallel.
+9. Merges their reports. Codex drives the final recommendation; Claude is a
    second opinion.
-9. Applies labels, posts a PR review or issue comment, and optionally merges.
+10. Applies labels, posts a PR review or issue comment, and optionally merges.
 
 Bot-authored comments include a hidden `github-reviewer:v1` marker. That marker
 is the only source of truth for recognizing bot output, which keeps same-account
@@ -60,27 +63,29 @@ flowchart TD
 
     I --> I1["PR worker"]
     I1 --> I2["Fetch PR details, activity, checks"]
-    I2 --> I3["Compute input fingerprint"]
-    I3 --> I4{"Unchanged input?"}
-    I4 -->|yes| I5["No-op or grace-period escalation"]
-    I4 -->|no| I6["Quick gates: skip / draft"]
-    I6 --> I7["Ephemeral PR checkout"]
-    I7 --> I8["gitleaks scan, files, CODEOWNERS, CI gates"]
-    I8 --> I9["Run Codex and Claude in parallel"]
-    I9 --> I10["Merge reports and decide action"]
+    I2 --> I3["Classify new human comments"]
+    I3 --> I4["Compute actionable input fingerprint"]
+    I4 --> I5{"Unchanged actionable input?"}
+    I5 -->|yes| I6["No-op or grace-period escalation"]
+    I5 -->|no| I7["Quick gates: skip / draft"]
+    I7 --> I8["Ephemeral PR checkout"]
+    I8 --> I9["gitleaks scan, files, CODEOWNERS, CI gates"]
+    I9 --> I10["Run Codex and Claude in parallel"]
+    I10 --> I11["Merge reports and decide action"]
 
     I --> J1["Issue worker"]
     J1 --> J2["Fetch comments and activity"]
-    J2 --> J3["Compute input fingerprint"]
-    J3 --> J4{"Unchanged input?"}
-    J4 -->|yes| J5["No-op or grace-period escalation"]
-    J4 -->|no| J6["Run Codex and Claude in reference repo"]
-    J6 --> J7["Merge reports and decide action"]
+    J2 --> J3["Classify new human comments"]
+    J3 --> J4["Compute actionable input fingerprint"]
+    J4 --> J5{"Unchanged actionable input?"}
+    J5 -->|yes| J6["No-op or grace-period escalation"]
+    J5 -->|no| J7["Run Codex and Claude in reference repo"]
+    J7 --> J8["Merge reports and decide action"]
 
-    I10 --> K["Outbox and hidden marker dedupe"]
-    J7 --> K
-    I5 --> K
-    J5 --> K
+    I11 --> K["Outbox and hidden marker dedupe"]
+    J8 --> K
+    I6 --> K
+    J6 --> K
     K --> L["GitHub labels, comments, reviews, merge"]
     L --> M["Persist state in SQLite"]
 ```
@@ -94,6 +99,8 @@ flowchart TD
 
 The bot does not need LLM API keys. It uses your existing Claude Code and Codex
 CLI OAuth sessions, copied into an isolated bot home under `./data/bot-home/`.
+The lightweight comment classifier uses those same CLIs with cheaper model
+settings; no OpenAI or Anthropic API key is needed.
 
 ## GitHub Token
 
@@ -214,6 +221,28 @@ The `repo` value must be a GitHub HTTPS clone URL. The reviewer always manages
 its own local clone under `data/reference-repos/`. Directories whose names start
 with `_` or `.` are ignored, so `projects/_example` is only a template.
 
+Optional comment-classifier override:
+
+```yaml
+comment_classifier:
+  enabled: true
+  primary: codex
+  fallback: claude
+  codex:
+    model: gpt-5.4-mini
+    reasoning_effort: low
+    timeout_s: 60
+  claude:
+    model: claude-sonnet-4-6
+    effort: low
+    timeout_s: 60
+```
+
+For PRs, a new commit still triggers review even if the newest comment is just
+"thanks". A comment-only update triggers review only when the classifier sees a
+real answer, new technical information, a question for the bot, or an explicit
+rerun request.
+
 ## Common Commands
 
 ```bash
@@ -246,14 +275,16 @@ github-reviewer status
 - Fork PRs never auto-merge unless explicitly enabled per project.
 - PRs touching CODEOWNERS-covered paths never auto-merge.
 - Diffs are scanned with gitleaks before being sent to analyzers.
-- `GITHUB_TOKEN`, `GH_TOKEN`, and `GITHUB_AUTH_TOKEN` are removed from analyzer
-  subprocess environments.
+- `GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_AUTH_TOKEN`, `OPENAI_API_KEY`, and
+  `ANTHROPIC_API_KEY` are removed from analyzer subprocess environments.
 - Every outbound comment/review goes through an SQLite outbox keyed by item,
   action, and input fingerprint.
 - Existing bot comments are recognized only by the hidden `github-reviewer:v1`
   marker.
 - `ensure-labels` is optional; normal runs sync canonical labels before
   processing a project.
+- New human comments affect rerun fingerprints only when the CLI classifier
+  marks them as actionable.
 
 ## Auth Doctor Notes
 

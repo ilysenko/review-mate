@@ -72,12 +72,18 @@ class Analyzer(Protocol):
 # Subprocess env policy:
 #   - inherit HOME (so claude/codex find their OAuth tokens in the bot HOME)
 #     and PATH (so the CLIs are discoverable);
-#   - drop any GitHub token vars so the CLIs cannot push or call the GitHub API
+#   - drop GitHub token vars so the CLIs cannot push or call the GitHub API
 #     under the bot's identity;
-#   - no LLM API keys are set anywhere — Pro-OAuth covers all inference.
+#   - drop LLM API key vars too; Pro-OAuth covers all analyzer/classifier inference.
 
 OUTPUT_CAP_BYTES = 4 * 1024 * 1024  # 4 MiB
-DROP_ENV = ("GITHUB_TOKEN", "GH_TOKEN", "GITHUB_AUTH_TOKEN")
+DROP_ENV = (
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+    "GITHUB_AUTH_TOKEN",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+)
 
 
 def scrubbed_env(extra_drop: tuple[str, ...] = ()) -> dict[str, str]:
@@ -96,7 +102,11 @@ async def run_subprocess(
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         cwd=str(cwd),
-        stdin=asyncio.subprocess.PIPE if stdin_input is not None else None,
+        stdin=(
+            asyncio.subprocess.PIPE
+            if stdin_input is not None
+            else asyncio.subprocess.DEVNULL
+        ),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         env=env,

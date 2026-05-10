@@ -27,7 +27,6 @@ from ..decisions.pr import (
 from ..github.activity import (
     Activity,
     activity_cursor_json,
-    human_fingerprint_parts,
     normalize_pr_activities,
     stable_fingerprint,
 )
@@ -43,6 +42,7 @@ from ..ui.events import (
     LogLine,
 )
 from ..workspace.secrets import redact, scan_directory
+from .comment_gate import evaluate_comment_gate
 from .context import WorkerContext
 from .outbound import post_issue_comment_once, post_pr_review_once
 
@@ -139,12 +139,21 @@ async def _process_pr_inner(
     # Fetch check runs + workflow runs for head SHA.
     check_runs = await ctx.gh.list_check_runs(owner, repo, pr.head.sha)
     workflow_runs = await ctx.gh.list_workflow_runs_for_sha(owner, repo, pr.head.sha)
+    comment_gate = await evaluate_comment_gate(
+        ctx,
+        item_type="pr",
+        item_number=pr.number,
+        prior=prior,
+        activities=activities,
+        workdir=ctx.reference_repo_path,
+    )
     input_fingerprint = _pr_input_fingerprint(
         pr,
         activities,
         check_runs,
         workflow_runs,
         labels_prefix=project.config.labels_prefix,
+        actionable_parts=comment_gate.actionable_parts,
     )
 
     same = _same_input_action(ctx, pr, prior, input_fingerprint)
@@ -156,7 +165,9 @@ async def _process_pr_inner(
             same,
             activities,
             input_fingerprint=input_fingerprint,
+            actionable_parts=comment_gate.actionable_parts,
             touch_processed_at=is_escalation,
+            touch_activity_at=comment_gate.consumed_human_activity,
             waiting_since=None if is_escalation else (prior.waiting_since if prior else None),
         )
 
@@ -164,7 +175,12 @@ async def _process_pr_inner(
     quick_gate = _quick_pre_gate(pr, prior, [], ctx)
     if quick_gate is not None:
         return await _execute(
-            ctx, pr, quick_gate, activities, input_fingerprint=input_fingerprint
+            ctx,
+            pr,
+            quick_gate,
+            activities,
+            input_fingerprint=input_fingerprint,
+            actionable_parts=comment_gate.actionable_parts,
         )
 
     # Clone for analyzers + secrets scan.
@@ -201,6 +217,7 @@ async def _process_pr_inner(
             ),
             activities,
             input_fingerprint=input_fingerprint,
+            actionable_parts=comment_gate.actionable_parts,
         )
 
     try:
@@ -231,7 +248,12 @@ async def _process_pr_inner(
         action_pre = pre_analysis_gate(pre_ctx, bot_login=ctx.bot_login, dry_run=ctx.dry_run)
         if action_pre is not None:
             return await _execute(
-                ctx, pr, action_pre, activities, input_fingerprint=input_fingerprint
+                ctx,
+                pr,
+                action_pre,
+                activities,
+                input_fingerprint=input_fingerprint,
+                actionable_parts=comment_gate.actionable_parts,
             )
 
         # Run analyzers in parallel.
@@ -275,7 +297,12 @@ async def _process_pr_inner(
         )
         action = decide_after_analysis(post_ctx)
         return await _execute(
-            ctx, pr, action, activities, input_fingerprint=input_fingerprint
+            ctx,
+            pr,
+            action,
+            activities,
+            input_fingerprint=input_fingerprint,
+            actionable_parts=comment_gate.actionable_parts,
         )
     finally:
         await ctx.cloner.cleanup(clone)
@@ -294,8 +321,14 @@ def _pr_input_fingerprint(
     workflow_runs: list[WorkflowRun],
     *,
     labels_prefix: str,
+    actionable_parts: list[str] | None = None,
 ) -> str:
     bot_label_prefix = f"{labels_prefix}/"
+    human_activity = (
+        sorted(set(actionable_parts))
+        if actionable_parts is not None
+        else [a.fingerprint_part for a in activities if a.is_human]
+    )
     return stable_fingerprint(
         {
             "head_sha": pr.head.sha,
@@ -306,7 +339,7 @@ def _pr_input_fingerprint(
                 for label in pr.labels
                 if not label.name.startswith(bot_label_prefix)
             ),
-            "human_activity": human_fingerprint_parts(activities),
+            "human_activity": human_activity,
             "checks": sorted(
                 (
                     {
@@ -368,7 +401,7 @@ def _same_input_action(
     return PRAction(
         final_state=prior.state,
         final_verdict=prior.last_verdict,
-        reason="input unchanged; no new human activity",
+        reason="input unchanged; no actionable human activity",
     )
 
 
@@ -490,7 +523,9 @@ async def _execute(
     activities: list[Activity],
     *,
     input_fingerprint: str,
+    actionable_parts: list[str],
     touch_processed_at: bool = True,
+    touch_activity_at: bool = False,
     waiting_since: str | None = None,
 ) -> bool:
     project_name = ctx.project.config.name
@@ -607,10 +642,13 @@ async def _execute(
         last_verdict=action.final_verdict,
         last_action=outbound_error or action.reason or "noop",
         last_input_fingerprint=input_fingerprint,
-        last_activity_cursor_json=activity_cursor_json(activities),
+        last_activity_cursor_json=activity_cursor_json(
+            activities,
+            actionable_parts=actionable_parts,
+        ),
         waiting_since=next_waiting_since,
         last_outbound_key=last_outbound_key,
-        touch_processed_at=touch_processed_at,
+        touch_processed_at=touch_processed_at or touch_activity_at,
     )
 
     await ctx.bus.emit(

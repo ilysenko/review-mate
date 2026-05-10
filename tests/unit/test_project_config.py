@@ -35,3 +35,18 @@ def test_project_config_normalizes_url_without_dot_git() -> None:
 
     assert cfg.repo_full_name == "owner/repo"
     assert cfg.clone_url == "https://github.com/owner/repo.git"
+
+
+def test_project_config_has_cli_comment_classifier_defaults() -> None:
+    cfg = ProjectConfig.model_validate(
+        {
+            "name": "repo",
+            "repo": "https://github.com/owner/repo.git",
+        }
+    )
+
+    assert cfg.comment_classifier.enabled is True
+    assert cfg.comment_classifier.primary == "codex"
+    assert cfg.comment_classifier.codex.model == "gpt-5.4-mini"
+    assert cfg.comment_classifier.codex.reasoning_effort == "low"
+    assert cfg.comment_classifier.fallback == "claude"

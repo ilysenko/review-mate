@@ -50,6 +50,11 @@ async def process_pr(ctx: WorkerContext, summary_pr: PullRequest) -> bool:
 
     project_name = ctx.project.config.name
 
+    # Snapshot the prior decision state BEFORE acquiring the lock — otherwise
+    # `prior.state` reflects the temporary 'running' our own lock will set,
+    # and pre-gate's same-SHA short-circuit can't trust it.
+    prior = await ctx.repo.get_item(project_name, "pr", summary_pr.number)
+
     locked = await ctx.repo.acquire_lock(
         project_name,
         "pr",
@@ -73,7 +78,7 @@ async def process_pr(ctx: WorkerContext, summary_pr: PullRequest) -> bool:
     )
 
     try:
-        return await _process_pr_inner(ctx, summary_pr)
+        return await _process_pr_inner(ctx, summary_pr, prior)
     except BaseException as exc:
         # See issue_worker for rationale: catch CancelledError too, shield
         # the cleanup write so cancellation can't kill it mid-flight.
@@ -104,7 +109,9 @@ async def process_pr(ctx: WorkerContext, summary_pr: PullRequest) -> bool:
         return False
 
 
-async def _process_pr_inner(ctx: WorkerContext, summary_pr: PullRequest) -> bool:
+async def _process_pr_inner(
+    ctx: WorkerContext, summary_pr: PullRequest, prior
+) -> bool:
     project = ctx.project
     project_name = project.config.name
     owner, repo = project.config.owner, project.config.repo_name
@@ -112,8 +119,6 @@ async def _process_pr_inner(ctx: WorkerContext, summary_pr: PullRequest) -> bool
     # Fetch full PR detail (mergeable_state is only populated here).
     await ctx.bus.emit(ItemStageChanged(project_name, "pr", summary_pr.number, "fetching"))
     pr = await ctx.gh.get_pr(owner, repo, summary_pr.number)
-
-    prior = await ctx.repo.get_item(project_name, "pr", pr.number)
 
     # Fetch comments (for "new since last review" check + bot self-filter).
     comments = await ctx.gh.list_issue_comments(owner, repo, pr.number)

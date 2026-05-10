@@ -36,6 +36,12 @@ logger = logging.getLogger(__name__)
 
 async def process_issue(ctx: WorkerContext, summary: Issue) -> bool:
     project_name = ctx.project.config.name
+    # Snapshot the prior decision state BEFORE acquiring the lock — otherwise
+    # `prior.state` would reflect the temporary 'running' value our own lock
+    # is about to set, and the pre-gate's `state == 'done'` short-circuit
+    # would never fire, causing analyzers to run on every tick.
+    prior = await ctx.repo.get_item(project_name, "issue", summary.number)
+
     locked = await ctx.repo.acquire_lock(
         project_name,
         "issue",
@@ -59,7 +65,7 @@ async def process_issue(ctx: WorkerContext, summary: Issue) -> bool:
     )
 
     try:
-        return await _process_issue_inner(ctx, summary)
+        return await _process_issue_inner(ctx, summary, prior)
     except BaseException as exc:
         # NB: catch BaseException so asyncio.CancelledError (Ctrl+C, task
         # cancellation) also releases the DB lock. The cleanup write is
@@ -91,13 +97,14 @@ async def process_issue(ctx: WorkerContext, summary: Issue) -> bool:
         return False
 
 
-async def _process_issue_inner(ctx: WorkerContext, summary: Issue) -> bool:
+async def _process_issue_inner(
+    ctx: WorkerContext, summary: Issue, prior
+) -> bool:
     project = ctx.project
     project_name = project.config.name
     owner, repo = project.config.owner, project.config.repo_name
 
     issue = summary
-    prior = await ctx.repo.get_item(project_name, "issue", issue.number)
     comments = await ctx.gh.list_issue_comments(owner, repo, issue.number)
 
     decision_ctx = IssueDecisionCtx(

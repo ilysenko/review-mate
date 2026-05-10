@@ -111,25 +111,41 @@ def render_projects_table(state: RunState) -> Panel:
 
 def render_activity_panel(state: RunState) -> Panel:
     blocks: list[Text] = []
-    active = _active_items(state)
+    active_prs = _active_items(state, item_type="pr")
+    active_issues = _active_items(state, item_type="issue")
 
-    if active:
-        blocks.append(Text("Active now", style="bold cyan"))
-        for project, item in active[:8]:
-            blocks.extend(_render_active_item(project, item))
-        if len(active) > 8:
-            blocks.append(Text(f"  … +{len(active) - 8} more active items", style="dim"))
-    else:
-        blocks.append(Text("Active now", style="bold cyan"))
-        blocks.append(Text("  no active items", style="dim"))
+    blocks.extend(
+        _render_active_group(
+            "Active pull requests",
+            active_prs,
+            empty_text="no active pull requests",
+        )
+    )
+    blocks.append(Text(""))
+    blocks.extend(
+        _render_active_group(
+            "Active issues",
+            active_issues,
+            empty_text="no active issues",
+        )
+    )
 
     blocks.append(Text(""))
-    blocks.append(Text("Recent decisions", style="bold magenta"))
-    if state.actions:
-        for rec in list(state.actions)[:8]:
-            blocks.extend(_render_action_record(rec))
-    else:
-        blocks.append(Text("  no decisions yet", style="dim"))
+    blocks.extend(
+        _render_action_group(
+            "Recent PR decisions",
+            [rec for rec in state.actions if rec.item_type == "pr"],
+            empty_text="no recent PR decisions",
+        )
+    )
+    blocks.append(Text(""))
+    blocks.extend(
+        _render_action_group(
+            "Recent issue decisions",
+            [rec for rec in state.actions if rec.item_type == "issue"],
+            empty_text="no recent issue decisions",
+        )
+    )
 
     return Panel(Group(*blocks), title="Activity", border_style="magenta", padding=(0, 1))
 
@@ -170,13 +186,35 @@ def _render_project_block(p: ProjectUIState) -> list[Text]:
     return [title, counts, active]
 
 
-def _active_items(state: RunState) -> list[tuple[str, ItemUIState]]:
+def _active_items(
+    state: RunState, *, item_type: str | None = None
+) -> list[tuple[str, ItemUIState]]:
     active: list[tuple[str, ItemUIState]] = []
     for project in state.projects.values():
         for item in project.items.values():
+            if item_type is not None and item.item_type != item_type:
+                continue
             if item.finished_at is None and item.stage not in ("queued",):
                 active.append((project.name, item))
     return sorted(active, key=lambda pair: pair[1].started_at)
+
+
+def _render_active_group(
+    title: str,
+    items: list[tuple[str, ItemUIState]],
+    *,
+    empty_text: str,
+    limit: int = 5,
+) -> list[Text]:
+    blocks = [Text(title, style="bold cyan")]
+    if not items:
+        blocks.append(Text(f"  {empty_text}", style="dim"))
+        return blocks
+    for project, item in items[:limit]:
+        blocks.extend(_render_active_item(project, item))
+    if len(items) > limit:
+        blocks.append(Text(f"  ... +{len(items) - limit} more", style="dim"))
+    return blocks
 
 
 def _render_active_item(project: str, item: ItemUIState) -> list[Text]:
@@ -208,6 +246,24 @@ def _render_active_item(project: str, item: ItemUIState) -> list[Text]:
         lines.append(agents)
 
     return lines
+
+
+def _render_action_group(
+    title: str,
+    records: list[ActionRecord],
+    *,
+    empty_text: str,
+    limit: int = 5,
+) -> list[Text]:
+    blocks = [Text(title, style="bold magenta")]
+    if not records:
+        blocks.append(Text(f"  {empty_text}", style="dim"))
+        return blocks
+    for rec in records[:limit]:
+        blocks.extend(_render_action_record(rec))
+    if len(records) > limit:
+        blocks.append(Text(f"  ... +{len(records) - limit} more", style="dim"))
+    return blocks
 
 
 def _comment_gate_line(item: ItemUIState) -> Text | None:

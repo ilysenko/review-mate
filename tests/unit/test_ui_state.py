@@ -72,7 +72,7 @@ def test_comment_gate_state_is_visible_without_debug_log() -> None:
         )
     )
     text = _render_text(render_activity_panel(state))
-    assert "Recent decisions" in text
+    assert "Recent PR decisions" in text
     assert "comments ignore 0.93 via codex" in text
 
 
@@ -133,6 +133,57 @@ def test_compact_projects_panel_shows_active_item_summary() -> None:
     assert "PRs 0" in text
     assert "issues 2" in text
     assert "active I#132 analyzing" in text
+
+
+def test_activity_panel_groups_pull_requests_before_issues() -> None:
+    state = RunState()
+    state.apply(RunStarted(mode="watch", started_at=1000))
+    state.apply(ProjectStarted(name="test-repo", prs_total=1, issues_total=1))
+    state.apply(
+        ItemStarted(
+            project="test-repo",
+            item_type="issue",
+            number=13,
+            title="How to deploy?",
+            author="bob",
+        )
+    )
+    state.apply(ItemStageChanged(project="test-repo", item_type="issue", number=13, stage="analyzing"))
+    state.apply(
+        ItemStarted(
+            project="test-repo",
+            item_type="pr",
+            number=7,
+            title="Fix storage lifetime",
+            author="alice",
+        )
+    )
+    state.apply(ItemStageChanged(project="test-repo", item_type="pr", number=7, stage="cloning"))
+
+    state.apply(
+        ItemFinished(
+            project="test-repo",
+            item_type="issue",
+            number=13,
+            verdict="needs-human",
+            action="input unchanged; no action",
+        )
+    )
+    state.apply(
+        ItemFinished(
+            project="test-repo",
+            item_type="pr",
+            number=7,
+            verdict="low",
+            action="input unchanged; no action",
+        )
+    )
+
+    text = _render_text(render_activity_panel(state))
+
+    assert text.index("Active pull requests") < text.index("Active issues")
+    assert text.index("Recent PR decisions") < text.index("Recent issue decisions")
+    assert text.index("PR#7") < text.index("I#13")
 
 
 def _render_text(renderable: object) -> str:

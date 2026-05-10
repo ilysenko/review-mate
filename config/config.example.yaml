@@ -1,0 +1,19 @@
+# Global runtime settings. Copy to config/config.yaml and edit.
+# Environment variables in .env (GITHUB_TOKEN etc.) are loaded separately.
+
+dry_run: true                    # default ON. Bot comments "would have merged" but does not merge.
+
+concurrency:
+  max_parallel_projects: 4
+  max_parallel_items_per_project: 8
+  item_lock_stale_after_s: 1800  # 30 min — abandoned locks are reclaimed after this
+
+budget:
+  per_tick_max_api_calls: 2000
+  per_tick_max_tokens: 5000000
+  per_day_max_tokens: 50000000
+
+cron:
+  full_schedule: "0 * * * *"
+  fasttick_schedule: "*/5 * * * *"
+  awaiting_tests_max_age_h: 24

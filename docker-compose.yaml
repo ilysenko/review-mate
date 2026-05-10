@@ -1,0 +1,40 @@
+services:
+  reviewer:
+    build:
+      context: .
+      args:
+        REVIEWER_UID: ${REVIEWER_UID:-1000}
+        REVIEWER_GID: ${REVIEWER_GID:-1000}
+    image: github-reviewer:latest
+    container_name: gh-reviewer
+    restart: unless-stopped
+    environment:
+      GITHUB_TOKEN: ${GITHUB_TOKEN}
+      GITHUB_BOT_LOGIN: ${GITHUB_BOT_LOGIN}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      GH_REVIEWER_CONFIG: /app/config/config.yaml
+      GH_REVIEWER_PROJECTS_DIR: /app/projects
+      GH_REVIEWER_DATA_DIR: /app/data
+      HOME: /home/reviewer
+      TERM: xterm-256color
+      FORCE_COLOR: "1"
+    volumes:
+      - ./config:/app/config:ro
+      - ./projects:/app/projects:ro
+      - ./data:/app/data
+      # Pro OAuth credentials for Claude Code + Codex.
+      # Populate ./data/bot-home with `make sync-auth` BEFORE first run.
+      # The container reads auth from $HOME/.claude and $HOME/.codex.
+      - ./data/bot-home:/home/reviewer:rw
+      # Per-project bind-mounts: edit these to match your setup.
+      # Mount each repo READ-ONLY; the reviewer never writes to host clones.
+      - /home/igor/codex-desktop-linux:/repos/codex-desktop-linux:ro
+      - /www/test-repo:/repos/test-repo:ro
+      # - /www/herox:/repos/herox:ro
+      # - /www/portfolio:/repos/portfolio:ro
+    # No exposed ports — this is a cron-only service.
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep supercronic >/dev/null"]
+      interval: 1m
+      timeout: 5s
+      retries: 3

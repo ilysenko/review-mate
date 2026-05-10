@@ -1,0 +1,5 @@
+# Hourly full tick: list open PRs/issues, run analyzers, decide actions.
+0  * * * *  /app/.venv/bin/python -m github_reviewer run --mode=full
+
+# Every 5 minutes: re-poll items in awaiting-tests/tests-failed only.
+*/5 * * * *  /app/.venv/bin/python -m github_reviewer run --mode=fasttick

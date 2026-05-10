@@ -1,0 +1,150 @@
+"""Click CLI: run / status / ensure-labels."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import sys
+
+import click
+from rich.console import Console
+from rich.table import Table
+
+from .github.auth import PATAuth
+from .github.client import GitHubClient
+from .labels import ensure_labels
+from .logging_setup import setup_logging
+from .orchestrator import (
+    WATCH_INTERVAL_DEFAULT_S,
+    run as run_orchestrator,
+    run_watch as run_orchestrator_watch,
+)
+from .projects import load_all_projects
+from .settings import get_settings
+from .state.db import connect, init_db
+from .ui.events import EventBus
+
+logger = logging.getLogger(__name__)
+
+
+@click.group()
+@click.version_option(package_name="github-reviewer")
+def main() -> None:
+    """GitHub auto-reviewer for PRs + issues."""
+
+
+@main.command()
+@click.option(
+    "--mode",
+    type=click.Choice(["full", "fasttick", "once", "watch"], case_sensitive=False),
+    default="full",
+    help=(
+        "full = standard hourly tick; fasttick = re-poll awaiting-tests; "
+        "once = single interactive tick with the Rich Live UI; "
+        "watch = foreground forever-loop with the Live UI (Ctrl+C to stop)"
+    ),
+)
+@click.option(
+    "--watch-interval",
+    type=int,
+    default=WATCH_INTERVAL_DEFAULT_S,
+    show_default=True,
+    help="Seconds to sleep between ticks in --mode=watch.",
+)
+@click.option(
+    "--dry-run/--no-dry-run",
+    default=None,
+    help="Override dry_run from config.yaml",
+)
+def run(mode: str, watch_interval: int, dry_run: bool | None) -> None:
+    """Execute one tick (full / fasttick / once) or loop forever (watch)."""
+
+    settings = get_settings()
+    if dry_run is not None:
+        settings.dry_run_override = dry_run
+
+    bus = EventBus()
+    setup_logging(settings.log_level, bus)
+
+    if mode == "watch":
+        rc = asyncio.run(
+            run_orchestrator_watch(settings, interval_s=watch_interval, bus=bus)
+        )
+    else:
+        rc = asyncio.run(run_orchestrator(settings, mode=mode, bus=bus))
+    sys.exit(rc)
+
+
+@main.command("ensure-labels")
+def ensure_labels_cmd() -> None:
+    """Create canonical bot labels in every configured repo."""
+
+    settings = get_settings()
+    setup_logging(settings.log_level, bus=None)
+    asyncio.run(_ensure_labels_async(settings))
+
+
+async def _ensure_labels_async(settings) -> None:
+    auth = PATAuth(settings.github_token)
+    projects = load_all_projects(settings.projects_dir)
+    async with GitHubClient(auth) as gh:
+        for p in projects:
+            click.echo(f"Ensuring labels in {p.config.repo} …")
+            await ensure_labels(gh, p.config.owner, p.config.repo_name)
+    click.echo("Done.")
+
+
+@main.command()
+def status() -> None:
+    """Print a summary table of items in SQLite."""
+
+    settings = get_settings()
+    asyncio.run(_status_async(settings))
+
+
+async def _status_async(settings) -> None:
+    await init_db(settings.db_path())
+    console = Console()
+    async with connect(settings.db_path()) as db:
+        cursor = await db.execute(
+            """
+            SELECT project, item_type, state, COUNT(*) AS n
+            FROM processed_items
+            GROUP BY project, item_type, state
+            ORDER BY project, item_type, state
+            """
+        )
+        rows = await cursor.fetchall()
+
+        recent_runs = await db.execute(
+            """
+            SELECT id, mode, started_at, finished_at, items_processed, errors
+            FROM runs ORDER BY id DESC LIMIT 10
+            """
+        )
+        runs = await recent_runs.fetchall()
+
+    t = Table(title="Items by state")
+    for col in ("project", "type", "state", "count"):
+        t.add_column(col)
+    for r in rows:
+        t.add_row(r["project"], r["item_type"], r["state"], str(r["n"]))
+    console.print(t)
+
+    rt = Table(title="Recent runs")
+    for col in ("id", "mode", "started", "finished", "items", "errors"):
+        rt.add_column(col)
+    for r in runs:
+        rt.add_row(
+            str(r["id"]),
+            r["mode"],
+            r["started_at"] or "",
+            r["finished_at"] or "(running)",
+            str(r["items_processed"]),
+            str(r["errors"]),
+        )
+    console.print(rt)
+
+
+if __name__ == "__main__":
+    main()

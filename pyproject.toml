@@ -1,0 +1,57 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "github-reviewer"
+version = "0.1.0"
+description = "Hourly-cron auto-reviewer for GitHub PRs and issues, driven by Claude Code + OpenAI Codex agentic CLIs."
+readme = "README.md"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+  "httpx>=0.28,<0.29",
+  "aiosqlite>=0.20,<0.22",
+  "aiofiles>=24.1,<25",
+  "pydantic>=2.9,<3",
+  "pydantic-settings>=2.6,<3",
+  "pyyaml>=6.0,<7",
+  "click>=8.1,<9",
+  "rich>=13.9,<14",
+  "tenacity>=9.0,<10",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/github_reviewer"]
+
+[tool.uv]
+dev-dependencies = [
+  "pytest>=8.3,<9",
+  "pytest-asyncio>=0.25,<1",
+  "ruff>=0.8,<1",
+  "mypy>=1.13,<2",
+  "types-pyyaml>=6.0",
+]
+
+[project.scripts]
+github-reviewer = "github_reviewer.cli:main"
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "ASYNC", "SIM", "RUF"]
+ignore = ["E501", "SIM105"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.mypy]
+python_version = "3.13"
+strict = false
+warn_unused_ignores = true
+warn_redundant_casts = true
+ignore_missing_imports = true

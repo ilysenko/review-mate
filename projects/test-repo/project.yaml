@@ -1,0 +1,42 @@
+# Per-project configuration. Copy this directory and rename:
+#   cp -r projects/_example projects/my-repo
+# then edit the fields below.
+
+repo: ilysenko/test-repo                  # GitHub owner/repo
+local_path: /repos/test-repo        # bind-mounted READ-ONLY clone (set in docker-compose.yaml)
+default_branch: main
+
+auto_merge: false                 # global dry_run still wins; flip after the soak.
+allow_fork_automerge: false       # never enable for a public repo unless you really know.
+merge_method: squash              # squash | merge | rebase — must match repo settings.
+
+risk_levels_for_automerge:
+  - trivial
+  - low
+
+# Optional: name of a workflow_dispatch-enabled file that the bot can trigger
+# when a PR has no checks at all. Leave empty/null to skip dispatch.
+triggers_workflow_dispatch: null   # e.g. "ci.yml"
+
+# Bypass strict gating for these maintainers.
+trusted_authors: []
+
+# Stale-PR threshold (days) — bot adds autoreview/stale label past this.
+stale_pr_days: 30
+
+analyzer:
+  codex:
+    enabled: true
+    model: gpt-5.5
+    reasoning_effort: high
+    timeout_s: 6000
+  claude:
+    enabled: true
+    model: claude-opus-4-7
+    effort: high
+    fallback_model: claude-sonnet-4-6
+    timeout_s: 6000
+
+labels_prefix: autoreview         # all bot labels are namespaced under this.
+
+enabled: true

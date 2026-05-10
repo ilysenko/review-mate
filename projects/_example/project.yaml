@@ -1,0 +1,44 @@
+# Per-project configuration. Copy this directory and rename:
+#   cp -r projects/_example projects/my-repo
+# then edit the fields below.
+
+repo: owner/name                  # GitHub owner/repo
+local_path: /repos/my-repo        # bind-mounted READ-ONLY clone (set in docker-compose.yaml)
+default_branch: main
+
+auto_merge: false                 # global dry_run still wins; flip after the soak.
+allow_fork_automerge: false       # never enable for a public repo unless you really know.
+merge_method: squash              # squash | merge | rebase — must match repo settings.
+
+risk_levels_for_automerge:
+  - trivial
+  - low
+
+# Optional: name of a workflow_dispatch-enabled file that the bot can trigger
+# when a PR has no checks at all. Leave empty/null to skip dispatch.
+triggers_workflow_dispatch: null   # e.g. "ci.yml"
+
+# Bypass strict gating for these maintainers.
+trusted_authors: []
+
+# Stale-PR threshold (days) — bot adds autoreview/stale label past this.
+stale_pr_days: 30
+
+# Per-analyzer overrides. Both run in parallel; codex decides, claude is the
+# second opinion. Set model + reasoning level here per project.
+analyzer:
+  codex:
+    enabled: true
+    model: gpt-5.5                 # e.g. "gpt-5.5", "gpt-5-codex". null → CLI default.
+    reasoning_effort: high         # minimal | low | medium | high. null → CLI default.
+    timeout_s: 600
+  claude:
+    enabled: true
+    model: claude-opus-4-7         # alias ("opus", "sonnet") or full ID. null → CLI default.
+    effort: high                   # low | medium | high | xhigh | max. null → CLI default.
+    fallback_model: claude-sonnet-4-6   # used when the primary is overloaded; null disables.
+    timeout_s: 600
+
+labels_prefix: autoreview         # all bot labels are namespaced under this.
+
+enabled: true

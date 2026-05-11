@@ -13,6 +13,8 @@ from rich.console import Console
 from rich.table import Table
 
 from .analyzers.base import run_subprocess, scrubbed_env
+from .analyzers.claude_runner import CLAUDE_READ_ONLY_TOOLS, build_claude_command
+from .analyzers.codex_runner import build_codex_command
 from .github.auth import PATAuth
 from .github.client import GitHubClient, GitHubError
 from .labels import all_labels
@@ -79,10 +81,24 @@ async def run_auth_doctor(settings: Settings, *, check_clis: bool = True) -> Doc
     return report
 
 
-def render_doctor_report(report: DoctorReport, console: Console | None = None) -> None:
+def run_security_doctor(settings: Settings) -> DoctorReport:
+    """Run local checks for analyzer hardening and bot-home MCP/plugin leakage."""
+
+    report = DoctorReport()
+    _check_runner_hardening(report)
+    _check_bot_home_security(report, settings.data_dir / "bot-home")
+    return report
+
+
+def render_doctor_report(
+    report: DoctorReport,
+    console: Console | None = None,
+    *,
+    title: str = "GitHub Review Mate doctor",
+) -> None:
     console = console or Console()
     table = Table(
-        title="GitHub Review Mate auth doctor",
+        title=title,
         box=box.SIMPLE_HEAVY,
         expand=True,
         show_lines=False,
@@ -129,33 +145,180 @@ def _load_projects(report: DoctorReport, settings: Settings) -> list[LoadedProje
     return projects
 
 
+def _check_runner_hardening(report: DoctorReport) -> None:
+    claude_cmd = build_claude_command(max_turns=3)
+    _require_absent(
+        report,
+        "claude runner",
+        claude_cmd,
+        ["--permission-mode", "bypassPermissions", "--dangerously-skip-permissions"],
+    )
+    _require_present(
+        report,
+        "claude runner",
+        claude_cmd,
+        [
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+            "--no-chrome",
+            "--no-session-persistence",
+            "--setting-sources",
+            "--tools",
+        ],
+    )
+    if "--setting-sources" in claude_cmd:
+        source = claude_cmd[claude_cmd.index("--setting-sources") + 1]
+        report.add(
+            "global",
+            "claude setting sources",
+            "ok" if source == "user" else "fail",
+            source,
+        )
+    if "--tools" in claude_cmd:
+        tools = claude_cmd[claude_cmd.index("--tools") + 1]
+        report.add(
+            "global",
+            "claude tools",
+            "ok" if tools == CLAUDE_READ_ONLY_TOOLS else "fail",
+            tools,
+        )
+
+    codex_cmd = build_codex_command(prompt="test", workdir=Path("/tmp"))
+    _require_present(
+        report,
+        "codex runner",
+        codex_cmd,
+        [
+            "--ephemeral",
+            "--ignore-user-config",
+            "--ignore-rules",
+            "--sandbox",
+            "read-only",
+            "-c",
+            "project_doc_max_bytes=0",
+        ],
+    )
+    disabled = {
+        codex_cmd[index + 1]
+        for index, token in enumerate(codex_cmd[:-1])
+        if token == "--disable"
+    }
+    required_disabled = {
+        "apps",
+        "enable_mcp_apps",
+        "browser_use",
+        "browser_use_external",
+        "plugins",
+        "multi_agent",
+        "computer_use",
+        "image_generation",
+        "tool_search",
+        "hooks",
+    }
+    missing_disabled = sorted(required_disabled - disabled)
+    report.add(
+        "global",
+        "codex disabled features",
+        "fail" if missing_disabled else "ok",
+        f"missing: {', '.join(missing_disabled)}" if missing_disabled else "MCP/apps/plugins/browser disabled",
+    )
+    _require_absent(
+        report,
+        "codex runner",
+        codex_cmd,
+        ["--dangerously-bypass-approvals-and-sandbox"],
+    )
+
+
+def _check_bot_home_security(report: DoctorReport, bot_home: Path) -> None:
+    if not bot_home.exists():
+        report.add("bot-home", "path", "warn", f"{bot_home} does not exist yet")
+        return
+    report.add("bot-home", "path", "ok", str(bot_home))
+
+    forbidden = [
+        bot_home / ".claude" / "settings.json",
+        bot_home / ".claude" / "settings.local.json",
+        bot_home / ".codex" / "config.toml",
+    ]
+    for path in forbidden:
+        exists = path.exists()
+        report.add(
+            "bot-home",
+            path.relative_to(bot_home).as_posix(),
+            "fail" if exists else "ok",
+            "must not exist" if exists else "absent",
+        )
+
+    suspicious_files = sorted(
+        p for p in bot_home.rglob("*") if p.is_file() and _is_mcp_or_plugin_file(p)
+    )
+    if suspicious_files:
+        detail = ", ".join(p.relative_to(bot_home).as_posix() for p in suspicious_files[:8])
+        if len(suspicious_files) > 8:
+            detail += f", +{len(suspicious_files) - 8} more"
+        report.add(
+            "bot-home",
+            "MCP/plugin artifacts",
+            "warn",
+            f"present but ignored by hardened runner flags: {detail}",
+        )
+    else:
+        report.add("bot-home", "MCP/plugin artifacts", "ok", "none found")
+
+
+def _is_mcp_or_plugin_file(path: Path) -> bool:
+    lowered = path.as_posix().lower()
+    name = path.name.lower()
+    return (
+        "mcp" in name
+        or "/plugins/" in lowered
+        or lowered.endswith("/plugins.sha")
+        or "/codex_apps_tools/" in lowered
+    )
+
+
+def _require_present(
+    report: DoctorReport,
+    check: str,
+    cmd: list[str],
+    tokens: list[str],
+) -> None:
+    missing = [token for token in tokens if token not in cmd]
+    report.add(
+        "global",
+        check,
+        "fail" if missing else "ok",
+        f"missing: {', '.join(missing)}" if missing else "required hardening flags present",
+    )
+
+
+def _require_absent(
+    report: DoctorReport,
+    check: str,
+    cmd: list[str],
+    tokens: list[str],
+) -> None:
+    present = [token for token in tokens if token in cmd]
+    report.add(
+        "global",
+        check,
+        "fail" if present else "ok",
+        f"forbidden: {', '.join(present)}" if present else "forbidden flags absent",
+    )
+
+
 async def _check_agent_clis(report: DoctorReport) -> None:
     await _check_cli(
         report,
         "claude",
-        [
-            "claude",
-            "--print",
-            "--output-format",
-            "text",
-            "--permission-mode",
-            "bypassPermissions",
-            "--max-turns",
-            "3",
-        ],
+        build_claude_command(max_turns=3),
         stdin_input="say only the word OK",
     )
     await _check_cli(
         report,
         "codex",
-        [
-            "codex",
-            "exec",
-            "--skip-git-repo-check",
-            "--cd",
-            str(Path.cwd()),
-            "say only the word OK",
-        ],
+        build_codex_command(prompt="say only the word OK", workdir=Path.cwd()),
     )
 
 

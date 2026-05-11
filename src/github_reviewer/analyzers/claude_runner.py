@@ -17,6 +17,8 @@ from .base import (
 
 logger = logging.getLogger(__name__)
 
+CLAUDE_READ_ONLY_TOOLS = "Read,Grep,Glob"
+
 
 class ClaudeAnalyzer:
     name = "claude"
@@ -49,20 +51,14 @@ class ClaudeAnalyzer:
                 error=f"binary {self.binary!r} not on PATH",
             )
 
-        cmd: list[str] = [
-            self.binary,
-            "--print",
-            "--output-format", "text",
-            "--permission-mode", "bypassPermissions",
-            "--max-turns", str(self.max_turns),
-        ]
-        if self.model:
-            cmd.extend(["--model", self.model])
-        if self.effort:
-            cmd.extend(["--effort", self.effort])
-        if self.fallback_model:
-            cmd.extend(["--fallback-model", self.fallback_model])
-        cmd.extend(self.extra_args)
+        cmd = build_claude_command(
+            binary=self.binary,
+            model=self.model,
+            effort=self.effort,
+            fallback_model=self.fallback_model,
+            max_turns=self.max_turns,
+            extra_args=self.extra_args,
+        )
 
         env = scrubbed_env()
         # Auth: claude reads OAuth tokens from $HOME/.claude/.credentials.json
@@ -96,3 +92,39 @@ class ClaudeAnalyzer:
 
 # Type narrowing
 _check: type[Analyzer] = ClaudeAnalyzer
+
+
+def build_claude_command(
+    *,
+    binary: str = "claude",
+    model: str | None = None,
+    effort: str | None = None,
+    fallback_model: str | None = None,
+    max_turns: int = 30,
+    tools: str = CLAUDE_READ_ONLY_TOOLS,
+    extra_args: tuple[str, ...] = (),
+) -> list[str]:
+    cmd: list[str] = [
+        binary,
+        "--print",
+        "--output-format",
+        "text",
+        "--tools",
+        tools,
+        "--setting-sources",
+        "user",
+        "--strict-mcp-config",
+        "--disable-slash-commands",
+        "--no-chrome",
+        "--no-session-persistence",
+        "--max-turns",
+        str(max_turns),
+    ]
+    if model:
+        cmd.extend(["--model", model])
+    if effort:
+        cmd.extend(["--effort", effort])
+    if fallback_model:
+        cmd.extend(["--fallback-model", fallback_model])
+    cmd.extend(extra_args)
+    return cmd

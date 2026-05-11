@@ -4,7 +4,13 @@ from dataclasses import dataclass
 
 import pytest
 
-from github_reviewer.labels import all_labels, sync_labels
+from github_reviewer.labels import (
+    all_labels,
+    issue_mutable_labels,
+    pr_mutable_labels,
+    reconcile_label_updates,
+    sync_labels,
+)
 
 
 @dataclass
@@ -70,3 +76,70 @@ def test_all_labels_supports_custom_prefix() -> None:
 
     assert labels
     assert all(label.name.startswith("mate/") for label in labels)
+
+
+def test_reconcile_pr_labels_removes_stale_state_labels() -> None:
+    add, remove = reconcile_label_updates(
+        current_labels={
+            "autoreview/awaiting-tests",
+            "autoreview/needs-human",
+            "autoreview/risk-medium",
+            "autoreview/skip",
+        },
+        labels_to_add=[],
+        labels_to_remove=[],
+        labels_to_keep=["autoreview/risk-trivial"],
+        mutable_labels=pr_mutable_labels(),
+    )
+
+    assert add == []
+    assert remove == [
+        "autoreview/awaiting-tests",
+        "autoreview/needs-human",
+        "autoreview/risk-medium",
+    ]
+
+
+def test_reconcile_labels_does_not_readd_existing_label() -> None:
+    add, remove = reconcile_label_updates(
+        current_labels={
+            "autoreview/awaiting-tests",
+            "autoreview/risk-trivial",
+        },
+        labels_to_add=[],
+        labels_to_remove=[],
+        labels_to_keep=["autoreview/risk-trivial"],
+        mutable_labels=pr_mutable_labels(),
+    )
+
+    assert add == []
+    assert remove == ["autoreview/awaiting-tests"]
+
+
+def test_reconcile_issue_labels_keeps_new_area_and_manual_skip() -> None:
+    add, remove = reconcile_label_updates(
+        current_labels={
+            "autoreview/needs-info",
+            "autoreview/area-bug",
+            "autoreview/severity-high",
+            "autoreview/skip",
+        },
+        labels_to_add=[
+            "autoreview/triaged",
+            "autoreview/area-question",
+            "autoreview/severity-low",
+        ],
+        labels_to_remove=[],
+        mutable_labels=issue_mutable_labels(),
+    )
+
+    assert add == [
+        "autoreview/triaged",
+        "autoreview/area-question",
+        "autoreview/severity-low",
+    ]
+    assert remove == [
+        "autoreview/area-bug",
+        "autoreview/needs-info",
+        "autoreview/severity-high",
+    ]

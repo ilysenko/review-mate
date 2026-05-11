@@ -43,7 +43,11 @@ drives the final action, **Claude Code** is the second opinion. The
 default mode is safe: `dry_run: true`, no auto-merge, `gitleaks` scans
 every diff before it reaches the analyzers, GitHub and LLM tokens are
 scrubbed from analyzer subprocesses, and every outbound action is
-de-duplicated through an SQLite outbox.
+de-duplicated through an SQLite outbox. The analyzer CLIs are also
+started in locked-down modes: Claude gets only `Read,Grep,Glob` with
+MCP/plugin skills disabled, and Codex runs as ephemeral/read-only with
+apps, MCP apps, browser, plugins, multi-agent, image, and search
+features disabled.
 
 ## What It Does on Each PR / Issue
 
@@ -88,6 +92,9 @@ plus a comment/review on GitHub. Every comment carries a hidden
 - Never sends `GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_AUTH_TOKEN`,
   `OPENAI_API_KEY`, or `ANTHROPIC_API_KEY` into Codex/Claude
   subprocesses — they are scrubbed by `analyzers/base.scrubbed_env`.
+- Never lets analyzer runs use configured MCP/apps/plugins/browser
+  integrations. `make security-doctor` verifies the active command-line
+  hardening and warns about cached MCP/plugin artifacts in `data/bot-home`.
 - Never posts the same comment twice — every outbound action goes
   through an SQLite outbox keyed by item + action + input fingerprint.
 
@@ -159,13 +166,17 @@ These three commands confirm the install end-to-end without touching
 GitHub state:
 
 ```bash
-make auth-doctor   # read-only: CLIs, GitHub token, clone access, label perms
-make run-once      # one interactive tick with the Rich live UI; Ctrl+C exits
-make logs          # follow the scheduled service (after `make up`)
+make security-doctor # local: analyzer hardening and bot-home isolation
+make auth-doctor     # read-only: CLIs, GitHub token, clone access, label perms
+make run-once        # one interactive tick with the Rich live UI; Ctrl+C exits
+make logs            # follow the scheduled service (after `make up`)
 ```
 
 What success looks like:
 
+- `security-doctor` prints `OK` for Claude/Codex hardening; warnings
+  about cached MCP/plugin files are okay because the runtime flags
+  ignore them.
 - `auth-doctor` prints `OK` for every project and every check.
 - `run-once` shows projects fanning out, items processed, and
   "no actionable change" on subsequent runs against the same items.
@@ -231,6 +242,7 @@ Variables you can interpolate: `${repo}`, `${pr_number}`, `${pr_title}`,
 ```bash
 make sync-auth      # copy Claude/Codex OAuth files into ./data/bot-home
 make auth-doctor    # read-only check of CLIs, config, clone access, GitHub reads
+make security-doctor # check analyzer MCP/plugin isolation and hardening flags
 make run-once       # one interactive tick with the Rich live UI
 make watch          # foreground watch loop, Ctrl+C to stop
 make up             # build and start the scheduled service
@@ -248,6 +260,7 @@ github-reviewer run --mode=fasttick
 github-reviewer run --mode=once
 github-reviewer run --mode=watch --watch-interval=300
 github-reviewer auth-doctor
+github-reviewer security-doctor
 github-reviewer ensure-labels    # optional manual label repair
 github-reviewer status
 ```
@@ -363,7 +376,10 @@ include `--build`, so the image is rebuilt after source changes.
 
 ### Claude or Codex fails in Docker
 
-Run `make auth-doctor`. It is intentionally read-only: it checks the
+Run `make security-doctor` first, then `make auth-doctor`.
+`security-doctor` verifies that Codex/Claude are launched without
+MCP/apps/plugins/browser access. `auth-doctor` is intentionally
+read-only: it checks the
 paths the bot uses for reading repositories, PRs, issues, checks,
 workflow runs, comments, and clone access, but it does not post test
 comments, create PR reviews, dispatch workflows, or merge anything. If

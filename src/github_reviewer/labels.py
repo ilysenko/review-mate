@@ -17,6 +17,37 @@ class LabelSpec:
 # Hex without '#'. Categories share a hue; severities + risks ramp.
 DEFAULT_LABEL_PREFIX = "autoreview"
 
+PR_MUTABLE_LABEL_SUFFIXES: tuple[str, ...] = (
+    "draft",
+    "awaiting-tests",
+    "tests-failed",
+    "conflict",
+    "secrets-detected",
+    "risk-trivial",
+    "risk-low",
+    "risk-medium",
+    "risk-high",
+    "needs-human",
+    "needs-info",
+    "auto-merged",
+    "dryrun-would-merge",
+    "error",
+)
+
+ISSUE_MUTABLE_LABEL_SUFFIXES: tuple[str, ...] = (
+    "triaged",
+    "needs-info",
+    "needs-human",
+    "area-bug",
+    "area-feature",
+    "area-question",
+    "severity-low",
+    "severity-medium",
+    "severity-high",
+    "duplicate-suspect",
+    "error",
+)
+
 PR_LABELS: tuple[LabelSpec, ...] = (
     LabelSpec("autoreview/draft",           "c5def5", "Bot skipped: PR is in draft state"),
     LabelSpec("autoreview/awaiting-tests",  "fbca04", "Waiting for CI to complete before review"),
@@ -68,6 +99,37 @@ def all_labels(prefix: str = DEFAULT_LABEL_PREFIX) -> tuple[LabelSpec, ...]:
         scoped = _scope_label(spec, prefix)
         seen[scoped.name] = scoped
     return tuple(seen.values())
+
+
+def pr_mutable_labels(prefix: str = DEFAULT_LABEL_PREFIX) -> tuple[str, ...]:
+    return tuple(f"{prefix}/{suffix}" for suffix in PR_MUTABLE_LABEL_SUFFIXES)
+
+
+def issue_mutable_labels(prefix: str = DEFAULT_LABEL_PREFIX) -> tuple[str, ...]:
+    return tuple(f"{prefix}/{suffix}" for suffix in ISSUE_MUTABLE_LABEL_SUFFIXES)
+
+
+def reconcile_label_updates(
+    *,
+    current_labels: set[str],
+    labels_to_add: list[str],
+    labels_to_remove: list[str],
+    labels_to_keep: list[str] | None = None,
+    mutable_labels: tuple[str, ...],
+) -> tuple[list[str], list[str]]:
+    """Plan label writes: add requested labels and remove stale mutable labels."""
+
+    requested_add = _dedupe(labels_to_add)
+    add = [name for name in requested_add if name not in current_labels]
+    keep_set = {*requested_add, *_dedupe(labels_to_keep or [])}
+    stale = sorted((current_labels & set(mutable_labels)) - keep_set)
+    remove = _dedupe([*labels_to_remove, *stale])
+    remove = [name for name in remove if name not in keep_set]
+    return add, remove
+
+
+def _dedupe(names: list[str]) -> list[str]:
+    return list(dict.fromkeys(names))
 
 
 async def ensure_labels(

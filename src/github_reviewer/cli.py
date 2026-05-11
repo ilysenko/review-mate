@@ -10,7 +10,7 @@ import click
 from rich.console import Console
 from rich.table import Table
 
-from .doctor import render_doctor_report, run_auth_doctor
+from .doctor import render_doctor_report, run_auth_doctor, run_security_doctor
 from .github.auth import PATAuth
 from .github.client import GitHubClient
 from .labels import sync_labels
@@ -117,7 +117,18 @@ def auth_doctor(skip_clis: bool) -> None:
     settings = get_settings()
     setup_logging(settings.log_level, bus=None)
     report = asyncio.run(run_auth_doctor(settings, check_clis=not skip_clis))
-    render_doctor_report(report)
+    render_doctor_report(report, title="GitHub Review Mate auth doctor")
+    sys.exit(report.exit_code)
+
+
+@main.command("security-doctor")
+def security_doctor() -> None:
+    """Verify analyzer hardening and local bot-home MCP/plugin isolation."""
+
+    settings = get_settings()
+    setup_logging(settings.log_level, bus=None)
+    report = run_security_doctor(settings)
+    render_doctor_report(report, title="GitHub Review Mate security doctor")
     sys.exit(report.exit_code)
 
 

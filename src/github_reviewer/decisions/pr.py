@@ -33,6 +33,7 @@ class PRAction:
     final_verdict: str | None
     labels_to_add: list[str] = field(default_factory=list)
     labels_to_remove: list[str] = field(default_factory=list)
+    labels_to_keep: list[str] = field(default_factory=list)
     comment_body: str | None = None
     review: ReviewSpec | None = None
     merge: bool = False
@@ -47,6 +48,7 @@ class PRAction:
             not self.merge
             and not self.labels_to_add
             and not self.labels_to_remove
+            and not self.labels_to_keep
             and self.comment_body is None
             and self.review is None
             and not self.approve_workflow_runs

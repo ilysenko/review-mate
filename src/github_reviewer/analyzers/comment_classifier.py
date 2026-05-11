@@ -105,12 +105,6 @@ def _build_analyzer(
             CodexAnalyzer(
                 model=spec.model,
                 reasoning_effort=spec.reasoning_effort,
-                extra_args=(
-                    "--ephemeral",
-                    "--sandbox",
-                    "read-only",
-                    "--ignore-rules",
-                ),
             ),
             spec.timeout_s,
         )

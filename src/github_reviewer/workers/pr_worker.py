@@ -32,6 +32,7 @@ from ..github.activity import (
 )
 from ..github.client import GitHubError
 from ..github.models import CheckRun, IssueComment, PullRequest, WorkflowRun
+from ..labels import pr_mutable_labels, reconcile_label_updates
 from ..state.repository import ItemRecord
 from ..ui.events import (
     AnalyzerFinished,
@@ -401,8 +402,34 @@ def _same_input_action(
     return PRAction(
         final_state=prior.state,
         final_verdict=prior.last_verdict,
+        labels_to_keep=_pr_labels_to_keep_for_prior_state(p, pr, prior),
         reason="input unchanged; no actionable human activity",
     )
+
+
+def _pr_labels_to_keep_for_prior_state(
+    prefix: str, pr: PullRequest, prior: ItemRecord
+) -> list[str]:
+    labels: list[str] = []
+    if prior.last_verdict in {"trivial", "low", "medium", "high"}:
+        labels.append(f"{prefix}/risk-{prior.last_verdict}")
+
+    if prior.state == "awaiting_tests":
+        labels.append(f"{prefix}/awaiting-tests")
+    elif prior.state == "tests_failed":
+        labels.append(f"{prefix}/tests-failed")
+    elif prior.state == "awaiting_author":
+        labels.append(f"{prefix}/needs-info")
+    elif prior.state == "needs_human":
+        labels.append(f"{prefix}/needs-human")
+    elif prior.state == "merged":
+        labels.append(f"{prefix}/auto-merged")
+    elif prior.state == "reviewed" and (prior.last_action or "").startswith("dry-run;"):
+        labels.append(f"{prefix}/dryrun-would-merge")
+
+    if is_fork(pr):
+        labels.append(f"{prefix}/fork")
+    return labels
 
 
 def _waiting_since(action: PRAction, current: str | None = None) -> str | None:
@@ -534,6 +561,17 @@ async def _execute(
     mutated = False
     last_outbound_key: str | None = None
     outbound_error: str | None = None
+    if action.labels_to_add or action.labels_to_remove or action.labels_to_keep:
+        labels_to_add, labels_to_remove = reconcile_label_updates(
+            current_labels={label.name for label in pr.labels},
+            labels_to_add=action.labels_to_add,
+            labels_to_remove=action.labels_to_remove,
+            labels_to_keep=action.labels_to_keep,
+            mutable_labels=pr_mutable_labels(ctx.project.config.labels_prefix),
+        )
+    else:
+        labels_to_add = []
+        labels_to_remove = []
 
     # 1. Approve workflow runs first (test-running unblock).
     for run_id in action.approve_workflow_runs:
@@ -562,14 +600,15 @@ async def _execute(
             logger.warning("workflow_dispatch failed: %s", e)
 
     # 3. Apply labels.
-    for name in action.labels_to_remove:
+    for name in labels_to_remove:
         try:
             await ctx.gh.remove_label(owner, repo, pr.number, name)
+            mutated = True
         except GitHubError:
             pass
-    if action.labels_to_add:
+    if labels_to_add:
         try:
-            await ctx.gh.add_labels(owner, repo, pr.number, action.labels_to_add)
+            await ctx.gh.add_labels(owner, repo, pr.number, labels_to_add)
             mutated = True
         except GitHubError as e:
             logger.warning("add_labels failed on PR #%s: %s", pr.number, e)

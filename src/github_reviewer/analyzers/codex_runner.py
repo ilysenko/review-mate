@@ -17,6 +17,36 @@ from .base import (
 
 logger = logging.getLogger(__name__)
 
+CODEX_HARDENING_ARGS = (
+    "--ephemeral",
+    "--ignore-user-config",
+    "--ignore-rules",
+    "--disable",
+    "apps",
+    "--disable",
+    "enable_mcp_apps",
+    "--disable",
+    "browser_use",
+    "--disable",
+    "browser_use_external",
+    "--disable",
+    "plugins",
+    "--disable",
+    "multi_agent",
+    "--disable",
+    "computer_use",
+    "--disable",
+    "image_generation",
+    "--disable",
+    "tool_search",
+    "--disable",
+    "hooks",
+    "-c",
+    "project_doc_max_bytes=0",
+    "--sandbox",
+    "read-only",
+)
+
 
 class CodexAnalyzer:
     name = "codex"
@@ -45,18 +75,14 @@ class CodexAnalyzer:
                 error=f"binary {self.binary!r} not on PATH",
             )
 
-        cmd: list[str] = [
-            self.binary,
-            "exec",
-            "--skip-git-repo-check",
-            "--cd", str(workdir),
-        ]
-        if self.model:
-            cmd.extend(["--model", self.model])
-        if self.reasoning_effort:
-            cmd.extend(["-c", f"model_reasoning_effort={self.reasoning_effort}"])
-        cmd.extend(self.extra_args)
-        cmd.append(prompt)
+        cmd = build_codex_command(
+            prompt=prompt,
+            workdir=workdir,
+            binary=self.binary,
+            model=self.model,
+            reasoning_effort=self.reasoning_effort,
+            extra_args=self.extra_args,
+        )
 
         env = scrubbed_env()
         # Auth: codex reads OAuth tokens from $HOME/.codex/auth.json populated
@@ -89,3 +115,29 @@ class CodexAnalyzer:
 
 
 _check: type[Analyzer] = CodexAnalyzer
+
+
+def build_codex_command(
+    *,
+    prompt: str,
+    workdir: Path,
+    binary: str = "codex",
+    model: str | None = None,
+    reasoning_effort: str | None = None,
+    extra_args: tuple[str, ...] = (),
+) -> list[str]:
+    cmd: list[str] = [
+        binary,
+        "exec",
+        "--skip-git-repo-check",
+        "--cd",
+        str(workdir),
+        *CODEX_HARDENING_ARGS,
+    ]
+    if model:
+        cmd.extend(["--model", model])
+    if reasoning_effort:
+        cmd.extend(["-c", f"model_reasoning_effort={reasoning_effort}"])
+    cmd.extend(extra_args)
+    cmd.append(prompt)
+    return cmd

@@ -33,9 +33,13 @@ Key design points:
   analyzers; raw diffs with secret hits are never sent to Codex or Claude.
   Analyzer subprocesses run with GitHub and LLM API key env vars scrubbed, so
   the agents physically cannot push, call the GitHub API as the bot, or use
-  accidental host API keys. Git clone and fetch use the PAT through a
-  non-interactive git extraheader. PRs from forks and PRs touching
-  `CODEOWNERS` paths never auto-merge. `dry_run: true` is the default.
+  accidental host API keys. Claude is launched with only `Read,Grep,Glob`,
+  strict MCP config, no plugin skills, no Chrome, no session persistence, and
+  user-only settings. Codex is launched as ephemeral/read-only with user
+  config, rules, project docs, MCP apps, apps, browser, plugins, multi-agent,
+  image, search, and hooks disabled. Git clone and fetch use the PAT through a
+  non-interactive git extraheader. PRs from forks and PRs touching `CODEOWNERS`
+  paths never auto-merge. `dry_run: true` is the default.
 - **Comment spam gate:** new/edited human comments are first classified by a
   cheap Codex CLI pass (`gpt-5.4-mini`, low effort by default) with Claude
   CLI fallback. Low-signal comments update the activity cursor but do not
@@ -177,12 +181,13 @@ container; the Python code here is the orchestrator.
 
 | Agent      | Binary    | Wrapper file                       | Auth source (inside container)                  |
 |------------|-----------|------------------------------------|-------------------------------------------------|
-| Claude     | `claude --print --output-format text --permission-mode bypassPermissions --max-turns 30` | `analyzers/claude_runner.py` | `$HOME/.claude/.credentials.json` (Claude Pro) |
-| Codex      | `codex exec --skip-git-repo-check --cd <workdir>` | `analyzers/codex_runner.py` | `$HOME/.codex/auth.json` (Codex Pro) |
+| Claude     | `claude --print --output-format text --tools Read,Grep,Glob --setting-sources user --strict-mcp-config --disable-slash-commands --no-chrome --no-session-persistence --max-turns 30` | `analyzers/claude_runner.py` | `$HOME/.claude/.credentials.json` (Claude Pro) |
+| Codex      | `codex exec --skip-git-repo-check --cd <workdir> --ephemeral --ignore-user-config --ignore-rules --disable apps --disable enable_mcp_apps --disable browser_use --disable browser_use_external --disable plugins --disable multi_agent --disable computer_use --disable image_generation --disable tool_search --disable hooks -c project_doc_max_bytes=0 --sandbox read-only` | `analyzers/codex_runner.py` | `$HOME/.codex/auth.json` (Codex Pro) |
 
 The comment classifier is not a third API integration. It is a short prompt
-sent through the same wrappers: Codex runs with `--ephemeral --sandbox
-read-only --ignore-rules`, and Claude fallback uses `--max-turns 3`.
+sent through the same hardened wrappers. Codex uses the same read-only,
+MCP/plugin-disabled command, and Claude fallback uses the same isolation with
+`--max-turns 3`.
 
 Both wrappers implement the `Analyzer` protocol from `analyzers/base.py`:
 
@@ -224,23 +229,23 @@ treated as agent role specs and rendered with `string.Template` substitution
 |----------------------|-----------------------------------------------------------------------------------------------------------------------|
 | `__init__.py`        | Package version (`0.1.0`).                                                                                            |
 | `__main__.py`        | `python -m github_reviewer` entry point → `cli.main`.                                                                 |
-| `cli.py`             | Click CLI: `run` (with `--mode`, `--watch-interval`, `--dry-run`), `auth-doctor`, `ensure-labels`, `status`. Bootstraps logging + bus + asyncio loop. |
-| `doctor.py`          | Read-only auth/config/repository preflight for `auth-doctor`: checks Claude/Codex CLIs, GitHub token, clone access, labels, and sample API endpoints. |
+| `cli.py`             | Click CLI: `run` (with `--mode`, `--watch-interval`, `--dry-run`), `auth-doctor`, `security-doctor`, `ensure-labels`, `status`. Bootstraps logging + bus + asyncio loop. |
+| `doctor.py`          | Read-only auth/config/repository preflight for `auth-doctor`, plus local analyzer-hardening and bot-home MCP/plugin checks for `security-doctor`. |
 | `orchestrator.py`    | Top-level run loop: setup, watch loop, budget, orphan-lock reclaim, project/item semaphores, managed reference clone, run lifecycle events. |
 | `settings.py`        | `pydantic_settings` envs (`GITHUB_TOKEN`, `GH_REVIEWER_*` paths, log level) + `GlobalConfig`; exposes DB, worktree, and reference-repo paths. |
 | `projects.py`        | Loads each `projects/<name>/project.yaml` → `ProjectConfig`, plus the five prompt Markdowns into a frozen `Prompts`.  |
 | `budget.py`          | Thread-safe per-tick + per-day budget tracker with circuit breaker; tripped state halts further work.                 |
-| `labels.py`          | Canonical bot label set (PR + issue), prefix scoping, cheap `sync_labels()`, and idempotent `ensure_labels()`.        |
+| `labels.py`          | Canonical bot label set (PR + issue), prefix scoping, stale-state cleanup helpers, cheap `sync_labels()`, and idempotent `ensure_labels()`. |
 | `logging_setup.py`   | Rich-handler stdlib logging + `BusHandler` so log lines appear in the live UI.                                        |
 
 #### `src/github_reviewer/analyzers/`
 
 | File              | Responsibility                                                                                                       |
 |-------------------|----------------------------------------------------------------------------------------------------------------------|
-| `base.py`         | `Analyzer` protocol, `AnalyzerRawResult`, `PRAnalyzerResult` / `IssueAnalyzerResult` schemas, `extract_json`, `run_subprocess` helper, `scrubbed_env` (drops GitHub tokens). |
+| `base.py`         | `Analyzer` protocol, `AnalyzerRawResult`, `PRAnalyzerResult` / `IssueAnalyzerResult` schemas, `extract_json`, `run_subprocess` helper, `scrubbed_env` (drops GitHub and LLM API-key env vars). |
 | `comment_classifier.py` | CLI-based classifier for new/edited human comments; emits `ignore/substantive/answered_question/requested_review/reported_fix/question_to_bot/needs_human`. |
-| `claude_runner.py`| Runs `claude --print --output-format text --permission-mode bypassPermissions --max-turns 30 [--model …] [--effort …] [--fallback-model …]`, prompt fed via stdin. |
-| `codex_runner.py` | Runs `codex exec --skip-git-repo-check --cd <workdir> [--model …] [-c model_reasoning_effort=…] <prompt>`.           |
+| `claude_runner.py`| Runs hardened `claude --print`: read-only built-in tools, user-only settings, strict MCP config, no plugin skills, no Chrome, no session persistence; prompt fed via stdin. |
+| `codex_runner.py` | Runs hardened `codex exec`: ephemeral, ignores user config/rules/project docs, disables MCP/apps/plugins/browser/multi-agent/search/image/hooks, read-only sandbox. |
 | `prompts.py`      | `render_pr_prompt` / `render_issue_prompt` — `Template.safe_substitute` + appends `REQUIRED_PR_JSON` / `REQUIRED_ISSUE_JSON` schema reminder. |
 | `merger.py`       | Reconciles two reports: Codex wins; ≥ 2 risk-band gap flips `divergence_escalated → needs-human`.                    |
 
@@ -302,12 +307,14 @@ decision module never calls GitHub.
 | File                         | Coverage                                                                  |
 |------------------------------|---------------------------------------------------------------------------|
 | `test_activity_markers.py`   | Hidden marker behavior, same-login human detection, idempotency keys. |
+| `test_analyzer_hardening.py` | Claude/Codex command builders and classifier analyzer isolation flags. |
 | `test_cloner.py`             | Managed reference path + non-interactive git auth env behavior.           |
 | `test_comment_classifier.py` | Comment-classifier JSON parsing and validation.                           |
 | `test_decisions_pr.py`       | PR decision ladder gates and post-analysis branching.                     |
+| `test_doctor.py`             | Doctor report status aggregation plus security-doctor bot-home checks.    |
 | `test_extract_json.py`       | JSON extraction from messy CLI output (fenced + brace-balanced fallback). |
 | `test_fingerprints.py`       | Actionable input fingerprint stability around labels, comments, PR heads. |
-| `test_labels.py`             | Canonical label prefixing and cheap sync behavior.                        |
+| `test_labels.py`             | Canonical label prefixing, stale-state cleanup, and cheap sync behavior.  |
 | `test_merger.py`             | Codex/Claude reconciliation + divergence escalation.                      |
 | `test_outbound.py`           | Outbox adoption of hidden-marker bot comments.                            |
 | `test_outbound_guard.py`     | Outbound guard redaction/blocking and model fail-closed behavior.         |
@@ -331,6 +338,7 @@ Run: `make test` (= `uv run pytest tests/unit -q`).
 | `make run-once`   | Interactive single-tick run with the full Rich live UI.                                 |
 | `make watch`      | Foreground watch loop with the Rich live UI (`WATCH_INTERVAL=...`).                     |
 | `make auth-doctor`| Build/run the container auth doctor; checks CLI auth and read-only GitHub access.       |
+| `make security-doctor` | Build/run the analyzer-hardening and bot-home MCP/plugin isolation doctor.        |
 | `make test`       | `uv run pytest tests/unit -q`.                                                          |
 | `make lint`       | `uv run ruff check src tests`.                                                          |
 
@@ -343,6 +351,7 @@ github-reviewer run --mode=once        # one-shot, Rich live UI
 github-reviewer run --mode=watch       # foreground loop with Rich live UI
 github-reviewer run --dry-run          # force-override config dry_run
 github-reviewer auth-doctor            # read-only auth/config/repo/API preflight
+github-reviewer security-doctor        # analyzer hardening + bot-home MCP/plugin preflight
 github-reviewer status                 # print SQLite summary tables
 github-reviewer ensure-labels          # optional manual canonical-label repair
 ```
@@ -362,9 +371,9 @@ github-reviewer/
 ├── README.md                                    — public quick start, safety model, onboarding, troubleshooting
 ├── LICENSE                                      — MIT License
 ├── assets/
-│   └── screenshot.png                           — README screenshot of the Rich live UI
+│   └── img.png                                  — README screenshot of the Rich live UI
 ├── Dockerfile                                   — uv + python3.13, installs git, gh, gitleaks, supercronic, claude + codex (npm), tini
-├── Makefile                                     — operational helpers (sync-auth, build, up, run-once, watch, test, lint…)
+├── Makefile                                     — operational helpers (sync-auth, auth/security doctors, build, up, run-once, watch, test, lint…)
 ├── docker-compose.yaml                          — single `reviewer` service; binds ./config, ./projects, ./data, ./data/bot-home
 ├── pyproject.toml                               — package metadata, deps (httpx, aiosqlite, pydantic, click, rich, tenacity), ruff/mypy/pytest config
 ├── uv.lock                                      — uv lockfile
@@ -398,21 +407,21 @@ github-reviewer/
 │   └── github_reviewer/
 │       ├── __init__.py                          — package version
 │       ├── __main__.py                          — `python -m github_reviewer` → cli.main
-│       ├── cli.py                               — Click commands: run / auth-doctor / ensure-labels / status
-│       ├── doctor.py                            — read-only auth/config/repository/API preflight checks
+│       ├── cli.py                               — Click commands: run / auth-doctor / security-doctor / ensure-labels / status
+│       ├── doctor.py                            — auth/config/repository/API preflight + analyzer-hardening checks
 │       ├── orchestrator.py                      — setup, watch loop, project + item fan-out, reference clones, run lifecycle
 │       ├── settings.py                          — env (pydantic-settings) + YAML GlobalConfig + runtime paths
 │       ├── projects.py                          — load project.yaml + prompts/*.md → LoadedProject
 │       ├── budget.py                            — per-tick + per-day token / API-call guard with circuit breaker
-│       ├── labels.py                            — canonical labels + prefix scoping + sync_labels()/ensure_labels()
+│       ├── labels.py                            — canonical labels + prefix scoping + stale-state cleanup + sync_labels()/ensure_labels()
 │       ├── logging_setup.py                     — Rich logging + EventBus log forwarder
 │       │
 │       ├── analyzers/
 │       │   ├── __init__.py
 │       │   ├── base.py                          — Analyzer protocol, JSON schemas, extract_json, run_subprocess, scrubbed_env
 │       │   ├── comment_classifier.py            — cheap CLI classifier for new/edited human comments
-│       │   ├── claude_runner.py                 — wraps `claude --print` (Pro OAuth via $HOME/.claude/.credentials.json)
-│       │   ├── codex_runner.py                  — wraps `codex exec` (Pro OAuth via $HOME/.codex/auth.json)
+│       │   ├── claude_runner.py                 — hardened `claude --print` wrapper (Pro OAuth via $HOME/.claude/.credentials.json)
+│       │   ├── codex_runner.py                  — hardened `codex exec` wrapper (Pro OAuth via $HOME/.codex/auth.json)
 │       │   ├── prompts.py                       — render_pr_prompt / render_issue_prompt + REQUIRED_*_JSON tail
 │       │   └── merger.py                        — Codex-decides + Claude-second-opinion reconciliation, ≥2-band escalation
 │       │
@@ -459,13 +468,14 @@ github-reviewer/
 │   └── unit/
 │       ├── __init__.py
 │       ├── test_activity_markers.py             — hidden markers, same-login human detection, idempotency keys
+│       ├── test_analyzer_hardening.py           — Claude/Codex analyzer isolation command flags
 │       ├── test_cloner.py                       — managed reference path + non-interactive git auth env behavior
 │       ├── test_comment_classifier.py           — classifier JSON parsing and validation
 │       ├── test_decisions_pr.py                 — gate ordering + edge cases
-│       ├── test_doctor.py                       — auth-doctor report status aggregation
+│       ├── test_doctor.py                       — auth/security doctor report aggregation and bot-home checks
 │       ├── test_extract_json.py                 — JSON extraction robustness
 │       ├── test_fingerprints.py                 — actionable input fingerprint stability around labels/comments/PR heads
-│       ├── test_labels.py                       — canonical label prefixing and cheap sync behavior
+│       ├── test_labels.py                       — canonical label prefixing, stale-state cleanup, and cheap sync behavior
 │       ├── test_merger.py                       — Codex/Claude reconciliation + divergence escalation
 │       ├── test_outbound.py                     — outbox adoption of hidden-marker bot comments
 │       ├── test_outbound_guard.py               — outbound safety guard redaction/blocking

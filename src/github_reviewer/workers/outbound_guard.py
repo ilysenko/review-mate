@@ -21,6 +21,7 @@ from ..analyzers.base import (
     run_subprocess,
     scrubbed_env,
 )
+from ..analyzers.claude_runner import build_claude_command
 from ..projects import OutboundGuardConfig
 
 GuardAction = Literal["allow", "redact", "block"]
@@ -237,8 +238,8 @@ def scan_and_redact(text: str) -> DeterministicScan:
 
     for match in list(_HIGH_ENTROPY_RE.finditer(out)):
         token = match.group(0)
-        if _looks_like_secret_blob(token):
-            findings.append(GuardFinding("HIGH_ENTROPY_BLOB", True))
+        if _looks_like_secret_blob(token) and _has_secret_context(out, match.start()):
+            findings.append(GuardFinding("HIGH_ENTROPY_BLOB", False))
             out = out.replace(token, "[REDACTED:HIGH_ENTROPY_BLOB]")
 
     return DeterministicScan(text=out, findings=findings)
@@ -259,20 +260,13 @@ async def classify_outbound_text(
         )
 
     spec = config.claude
-    cmd = [
-        binary,
-        "--print",
-        "--output-format", "text",
-        "--tools", "",
-        "--no-session-persistence",
-        "--strict-mcp-config",
-        "--disable-slash-commands",
-        "--no-chrome",
-    ]
-    if spec.model:
-        cmd.extend(["--model", spec.model])
-    if spec.effort:
-        cmd.extend(["--effort", spec.effort])
+    cmd = build_claude_command(
+        binary=binary,
+        model=spec.model,
+        effort=spec.effort,
+        max_turns=3,
+        tools="",
+    )
 
     started = time.monotonic()
     prompt = _render_prompt(sanitized_text)
@@ -329,6 +323,28 @@ def _looks_like_secret_blob(value: str) -> bool:
         )
     )
     return classes >= 3 and _entropy(value) >= 4.5
+
+
+def _has_secret_context(text: str, start: int) -> bool:
+    context = text[max(0, start - 96) : start].lower()
+    keywords = (
+        "access_token",
+        "api_key",
+        "apikey",
+        "authorization",
+        "bearer",
+        "client_secret",
+        "cookie",
+        "credential",
+        "id_token",
+        "password",
+        "passwd",
+        "refresh_token",
+        "secret",
+        "session",
+        "token",
+    )
+    return any(keyword in context for keyword in keywords)
 
 
 def _entropy(value: str) -> float:

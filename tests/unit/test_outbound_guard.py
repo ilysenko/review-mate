@@ -23,6 +23,35 @@ def test_scan_and_redact_known_token() -> None:
     assert "[REDACTED:GITHUB_PAT]" in result.text
 
 
+def test_scan_does_not_treat_github_actions_url_as_secret_blob() -> None:
+    text = (
+        "The following CI checks are failing:\n\n"
+        "- **Build App Against Upstream DMG**: failure — "
+        "https://github.com/ilysenko/codex-desktop-linux/actions/runs/"
+        "25669606905/job/75354789516"
+    )
+
+    result = scan_and_redact(text)
+
+    assert result.blocked is False
+    assert result.findings == []
+    assert result.text == text
+
+
+def test_scan_redacts_high_entropy_value_only_near_secret_context() -> None:
+    blob = (
+        "xY9vN2qP0sLmR7tAaB3cD4eF5gH6iJ7kK8lM9nO0pQ1rS2tU3vW4xY5zZ6"
+        "aA7bB8cC9dD0"
+    )
+
+    result = scan_and_redact(f"client_secret: {blob}")
+
+    assert result.blocked is False
+    assert result.tags == ["HIGH_ENTROPY_BLOB"]
+    assert blob not in result.text
+    assert "[REDACTED:HIGH_ENTROPY_BLOB]" in result.text
+
+
 @pytest.mark.asyncio
 async def test_guard_never_sends_raw_detected_secret_to_model(tmp_path: Path) -> None:
     token = "ghp_" + "A" * 36

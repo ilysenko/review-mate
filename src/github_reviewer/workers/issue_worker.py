@@ -28,6 +28,7 @@ from ..github.activity import (
 )
 from ..github.client import GitHubError
 from ..github.models import Issue
+from ..labels import issue_mutable_labels, reconcile_label_updates
 from ..state.repository import ItemRecord
 from ..ui.events import (
     AnalyzerFinished,
@@ -345,15 +346,27 @@ async def _execute(
     mutated = False
     last_outbound_key: str | None = None
     outbound_error: str | None = None
+    if action.labels_to_add or action.labels_to_remove or action.labels_to_keep:
+        labels_to_add, labels_to_remove = reconcile_label_updates(
+            current_labels={label.name for label in issue.labels},
+            labels_to_add=action.labels_to_add,
+            labels_to_remove=action.labels_to_remove,
+            labels_to_keep=action.labels_to_keep,
+            mutable_labels=issue_mutable_labels(ctx.project.config.labels_prefix),
+        )
+    else:
+        labels_to_add = []
+        labels_to_remove = []
 
-    for name in action.labels_to_remove:
+    for name in labels_to_remove:
         try:
             await ctx.gh.remove_label(owner, repo, issue.number, name)
+            mutated = True
         except GitHubError:
             pass
-    if action.labels_to_add:
+    if labels_to_add:
         try:
-            await ctx.gh.add_labels(owner, repo, issue.number, action.labels_to_add)
+            await ctx.gh.add_labels(owner, repo, issue.number, labels_to_add)
             mutated = True
         except GitHubError as e:
             logger.warning("add_labels failed on issue #%s: %s", issue.number, e)

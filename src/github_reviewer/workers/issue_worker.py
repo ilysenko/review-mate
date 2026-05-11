@@ -40,7 +40,7 @@ from ..ui.events import (
 from ..workspace.secrets import redact
 from .comment_gate import evaluate_comment_gate
 from .context import WorkerContext
-from .outbound import post_issue_comment_once
+from .outbound import OutboundBlockedError, post_issue_comment_once
 
 logger = logging.getLogger(__name__)
 
@@ -370,7 +370,7 @@ async def _execute(
                 activities=activities,
             )
             mutated = mutated or posted
-        except GitHubError as e:
+        except (GitHubError, OutboundBlockedError) as e:
             logger.warning("add_issue_comment failed: %s", e)
             outbound_error = f"add_issue_comment failed: {e}"
 

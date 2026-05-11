@@ -50,3 +50,17 @@ def test_project_config_has_cli_comment_classifier_defaults() -> None:
     assert cfg.comment_classifier.codex.model == "gpt-5.4-mini"
     assert cfg.comment_classifier.codex.reasoning_effort == "low"
     assert cfg.comment_classifier.fallback == "claude"
+
+
+def test_project_config_has_outbound_guard_defaults() -> None:
+    cfg = ProjectConfig.model_validate(
+        {
+            "name": "repo",
+            "repo": "https://github.com/owner/repo.git",
+        }
+    )
+
+    assert cfg.outbound_guard.enabled is True
+    assert cfg.outbound_guard.fail_closed is True
+    assert cfg.outbound_guard.claude.model == "claude-sonnet-4-6"
+    assert cfg.outbound_guard.claude.effort == "low"

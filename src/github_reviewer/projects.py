@@ -59,6 +59,20 @@ class CommentClassifierConfig(BaseModel):
     claude: CommentClassifierClaudeSpec = CommentClassifierClaudeSpec()
 
 
+class OutboundGuardClaudeSpec(BaseModel):
+    """Cheap Claude Code CLI pass used to classify outbound GitHub text."""
+
+    model: str | None = "claude-sonnet-4-6"
+    effort: Literal["low", "medium", "high", "xhigh", "max"] | None = "low"
+    timeout_s: int = 60
+
+
+class OutboundGuardConfig(BaseModel):
+    enabled: bool = True
+    fail_closed: bool = True
+    claude: OutboundGuardClaudeSpec = OutboundGuardClaudeSpec()
+
+
 class AnalyzersConfig(BaseModel):
     claude: ClaudeSpec = ClaudeSpec()
     codex: CodexSpec = CodexSpec()
@@ -78,6 +92,7 @@ class ProjectConfig(BaseModel):
     )
     analyzer: AnalyzersConfig = AnalyzersConfig()
     comment_classifier: CommentClassifierConfig = CommentClassifierConfig()
+    outbound_guard: OutboundGuardConfig = OutboundGuardConfig()
     labels_prefix: str = "autoreview"
     enabled: bool = True
     triggers_workflow_dispatch: str | None = None

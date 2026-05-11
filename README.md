@@ -194,12 +194,18 @@ with `_` or `.` are ignored, so `projects/_example` is only a template.
 See `projects/_example/project.yaml` for every per-project knob
 (`auto_merge`, `allow_fork_automerge`, `merge_method`,
 `risk_levels_for_automerge`, `triggers_workflow_dispatch`, per-analyzer
-model overrides, and `comment_classifier`).
+model overrides, `comment_classifier`, and `outbound_guard`).
 
 Rerun rules: a new commit on a PR always triggers review. A comment-only
 update triggers review only when the classifier sees a real answer, new
 technical information, a question for the bot, or an explicit rerun
 request.
+
+Outbound guard: every bot-authored GitHub comment and PR review passes through
+a last-line guard before publishing. It first redacts or blocks obvious secrets
+locally, then asks a cheap Claude CLI pass to return `allow`, `redact`, or
+`block` for the sanitized text. With `fail_closed: true`, invalid guard output
+or a high-risk classification blocks publication and records an outbound error.
 
 ## The Five Prompts You Can Edit
 

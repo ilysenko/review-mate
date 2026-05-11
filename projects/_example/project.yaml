@@ -47,6 +47,17 @@ comment_classifier:
     effort: low
     timeout_s: 60
 
+# Last-line guard before any bot-generated GitHub comment or PR review is
+# published. Deterministic redaction runs first; this cheap Claude pass sees
+# only sanitized text and returns allow/redact/block JSON.
+outbound_guard:
+  enabled: true
+  fail_closed: true
+  claude:
+    model: claude-sonnet-4-6
+    effort: low
+    timeout_s: 60
+
 labels_prefix: autoreview         # all bot labels are namespaced under this.
 
 enabled: true

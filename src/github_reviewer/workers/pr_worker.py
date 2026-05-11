@@ -44,7 +44,7 @@ from ..ui.events import (
 from ..workspace.secrets import redact, scan_directory
 from .comment_gate import evaluate_comment_gate
 from .context import WorkerContext
-from .outbound import post_issue_comment_once, post_pr_review_once
+from .outbound import OutboundBlockedError, post_issue_comment_once, post_pr_review_once
 
 if TYPE_CHECKING:
     pass
@@ -588,7 +588,7 @@ async def _execute(
                 activities=activities,
             )
             mutated = mutated or posted
-        except GitHubError as e:
+        except (GitHubError, OutboundBlockedError) as e:
             logger.warning("create_pr_review failed: %s", e)
             outbound_error = f"create_pr_review failed: {e}"
     elif action.comment_body:
@@ -603,7 +603,7 @@ async def _execute(
                 activities=activities,
             )
             mutated = mutated or posted
-        except GitHubError as e:
+        except (GitHubError, OutboundBlockedError) as e:
             logger.warning("add_issue_comment failed: %s", e)
             outbound_error = f"add_issue_comment failed: {e}"
 

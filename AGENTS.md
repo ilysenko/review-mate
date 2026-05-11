@@ -99,7 +99,7 @@ workers/pr_worker.process_pr
     ├─ run Codex + Claude in parallel inside the PR checkout
     ├─ parse analyzer JSON and merge reports
     ├─ decisions/pr.decide_after_analysis -> PRAction
-    ├─ workers/outbound hidden-marker + SQLite outbox dedupe
+    ├─ workers/outbound hidden-marker + SQLite outbox dedupe + outbound safety guard
     ├─ execute GitHub actions: labels, review/comment, workflow approve/dispatch, merge
     └─ persist item state, analyzer outputs, outbox, actions log
 ```
@@ -120,7 +120,7 @@ workers/issue_worker.process_issue
     ├─ run Codex + Claude in parallel inside the managed reference repo
     ├─ parse analyzer JSON and merge reports
     ├─ decisions/issue.decide_after_analysis -> IssueAction
-    ├─ workers/outbound hidden-marker + SQLite outbox dedupe
+    ├─ workers/outbound hidden-marker + SQLite outbox dedupe + outbound safety guard
     ├─ execute GitHub actions: labels and issue comment
     └─ persist item state, analyzer outputs, outbox, actions log
 ```
@@ -160,7 +160,7 @@ workers/issue_worker.process_issue
 |------------------|-----------------------------------------|-----------------------------------------------------------------|
 | Process env      | `.env` + container env                  | `GITHUB_TOKEN`, `GITHUB_BOT_LOGIN`, `LOG_LEVEL`, `TZ`, `GH_REVIEWER_*` paths |
 | Global runtime   | `config/config.yaml`                    | `dry_run`, concurrency, budgets                              |
-| Per-project      | `projects/<name>/project.yaml`          | GitHub HTTPS repo URL, merge policy, risk bands, analyzer models, comment-classifier models |
+| Per-project      | `projects/<name>/project.yaml`          | GitHub HTTPS repo URL, merge policy, risk bands, analyzer models, comment-classifier and outbound-guard models |
 | Per-project text | `projects/<name>/prompts/*.md`          | prompt templates for the two agentic CLIs                       |
 
 Settings are loaded by `pydantic-settings` (`settings.py`) for env vars and
@@ -262,6 +262,7 @@ decision module never calls GitHub.
 | `comment_gate.py` | Shared anti-spam gate: finds new/edited human activity, runs the CLI classifier, and returns actionable activity parts. |
 | `context.py`      | `WorkerContext` dataclass: handles to settings, repo (DB), gh client, cloner, project, analyzers, bus, run_id.     |
 | `outbound.py`     | Idempotent GitHub comment/review posting through hidden `github-reviewer:v1` markers and SQLite `outbox_actions`.  |
+| `outbound_guard.py` | Last-line safety guard for outbound GitHub text: deterministic secret redaction plus cheap Claude allow/redact/block classifier. |
 | `pr_worker.py`    | End-to-end PR processing: lock → fetch activity/checks → comment gate → actionable fingerprint → clone → secrets/CODEOWNERS/CI gates → render prompt → run analyzers → merge → decide → execute → persist → emit events. |
 | `issue_worker.py` | End-to-end issue processing: lock → fetch activity → comment gate → actionable fingerprint → render prompt → run analyzers in the reference repo → merge → decide → execute → persist. |
 
@@ -309,6 +310,7 @@ decision module never calls GitHub.
 | `test_labels.py`             | Canonical label prefixing and cheap sync behavior.                        |
 | `test_merger.py`             | Codex/Claude reconciliation + divergence escalation.                      |
 | `test_outbound.py`           | Outbox adoption of hidden-marker bot comments.                            |
+| `test_outbound_guard.py`     | Outbound guard redaction/blocking and model fail-closed behavior.         |
 | `test_project_config.py`     | GitHub HTTPS repo URL project config.                                     |
 | `test_repository_lock.py`    | DB-level item lock acquire / stale reclaim + outbox retry.                |
 | `test_ui_state.py`           | Live UI state aggregation, comment-gate visibility, compact project rendering. |
@@ -378,7 +380,7 @@ github-reviewer/
 │
 ├── projects/                                    — per-project overlays (read-only mount; names starting . or _ are ignored)
 │   ├── _example/
-│   │   ├── project.yaml                         — repo, merge policy, risk bands eligible for auto-merge, analyzer model overrides
+│   │   ├── project.yaml                         — repo, merge policy, risk bands, analyzer/comment/outbound guard model overrides
 │   │   └── prompts/
 │   │       ├── pr_review.md                     — PR-reviewer agent prompt (Template-substituted)
 │   │       ├── issue_triage.md                  — issue-triage agent prompt
@@ -425,6 +427,7 @@ github-reviewer/
 │       │   ├── comment_gate.py                  — shared actionable-comment anti-spam gate
 │       │   ├── context.py                       — WorkerContext dataclass (handles to settings, repo, gh, analyzers, bus)
 │       │   ├── outbound.py                      — idempotent comment/review posting via hidden markers + outbox
+│       │   ├── outbound_guard.py                — outbound comment/review safety guard
 │       │   ├── pr_worker.py                     — end-to-end PR processing (lock, clone, analyze, decide, act, persist)
 │       │   └── issue_worker.py                  — end-to-end issue processing
 │       │
@@ -465,6 +468,7 @@ github-reviewer/
 │       ├── test_labels.py                       — canonical label prefixing and cheap sync behavior
 │       ├── test_merger.py                       — Codex/Claude reconciliation + divergence escalation
 │       ├── test_outbound.py                     — outbox adoption of hidden-marker bot comments
+│       ├── test_outbound_guard.py               — outbound safety guard redaction/blocking
 │       ├── test_project_config.py               — GitHub HTTPS repo URL project config
 │       └── test_repository_lock.py              — DB-level lock acquire / stale reclaim
 │

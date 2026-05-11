@@ -20,6 +20,7 @@ CommentAction = Literal[
     "answered_question",
     "requested_review",
     "reported_fix",
+    "maintainer_feedback",
     "question_to_bot",
     "needs_human",
 ]
@@ -32,7 +33,7 @@ class CommentClassification(BaseModel):
 
     @property
     def is_actionable(self) -> bool:
-        return self.action != "ignore"
+        return self.action not in {"ignore", "maintainer_feedback"}
 
 
 async def classify_comment_activity(
@@ -139,6 +140,9 @@ def _render_prompt(
                 "id": c.fingerprint_part,
                 "surface": c.surface,
                 "author": c.author_login,
+                "author_association": c.author_association,
+                "is_maintainer_like": c.is_maintainer_like,
+                "review_state": c.review_state,
                 "created_at": c.created_at.isoformat(),
                 "updated_at": (c.updated_at or c.created_at).isoformat(),
                 "body": extract_comment_excerpt(c.body),
@@ -152,7 +156,7 @@ def _render_prompt(
         "Return ONLY a fenced JSON object matching this schema:\n"
         "```json\n"
         "{\n"
-        '  "action": "ignore | substantive | answered_question | requested_review | reported_fix | question_to_bot | needs_human",\n'
+        '  "action": "ignore | substantive | answered_question | requested_review | reported_fix | maintainer_feedback | question_to_bot | needs_human",\n'
         '  "confidence": 0.0,\n'
         '  "reason": "short reason"\n'
         "}\n"
@@ -162,6 +166,9 @@ def _render_prompt(
         "details and no explicit rerun request.\n"
         "Use requested_review for '/review', 'please review again', or an "
         "explicit rerun request.\n"
+        "Use maintainer_feedback when a maintainer-like human is already giving "
+        "the author/reporter concrete change requests or review feedback, and "
+        "there is no explicit request for the bot to rerun.\n"
         "Use answered_question when the author/reporter provides information "
         "that appears to answer a previous bot question.\n"
         "Use substantive for new technical information that could change the "

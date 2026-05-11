@@ -68,6 +68,47 @@ async def test_disjoint_items_dont_block(repo: Repository) -> None:
     assert b is True
 
 
+async def test_mark_items_not_open_closes_missing_items(repo: Repository) -> None:
+    await repo.upsert_new("p1", "pr", 1)
+    await repo.upsert_new("p1", "pr", 2)
+    await repo.upsert_new("p1", "issue", 9)
+
+    closed = await repo.mark_items_not_open("p1", "pr", {2})
+
+    assert closed == 1
+    pr1 = await repo.get_item("p1", "pr", 1)
+    pr2 = await repo.get_item("p1", "pr", 2)
+    issue = await repo.get_item("p1", "issue", 9)
+    assert pr1 is not None
+    assert pr1.state == "closed"
+    assert pr2 is not None
+    assert pr2.state == "new"
+    assert issue is not None
+    assert issue.state == "new"
+
+
+async def test_mark_item_closed_clears_waiting_state(repo: Repository) -> None:
+    await repo.upsert_new("p1", "issue", 3)
+    await repo.update_after_decision(
+        "p1",
+        "issue",
+        3,
+        new_state="awaiting_reporter",
+        last_sha=None,
+        last_verdict="needs-info",
+        last_action="needs-info",
+        waiting_since="2026-05-11T00:00:00+00:00",
+    )
+
+    changed = await repo.mark_item_closed("p1", "issue", 3)
+
+    item = await repo.get_item("p1", "issue", 3)
+    assert changed is True
+    assert item is not None
+    assert item.state == "closed"
+    assert item.waiting_since is None
+
+
 async def test_outbox_pending_retry_clears_previous_error(repo: Repository) -> None:
     await repo.record_outbox_pending(
         run_id=None,

@@ -18,7 +18,13 @@ from github_reviewer.github.activity import (
 from github_reviewer.github.models import IssueComment, User
 
 
-def _comment(id_: int, login: str, body: str) -> IssueComment:
+def _comment(
+    id_: int,
+    login: str,
+    body: str,
+    *,
+    author_association: str = "NONE",
+) -> IssueComment:
     now = datetime.now(UTC)
     return IssueComment(
         id=id_,
@@ -26,6 +32,7 @@ def _comment(id_: int, login: str, body: str) -> IssueComment:
         body=body,
         created_at=now,
         updated_at=now,
+        author_association=author_association,
     )
 
 
@@ -138,3 +145,21 @@ def test_new_or_updated_human_activities_uses_cursor() -> None:
     )
 
     assert [a.fingerprint_part for a in candidates] == ["issue_comment:2"]
+
+
+def test_activity_tracks_maintainer_like_author_association() -> None:
+    activities = normalize_issue_activities(
+        [
+            _comment(
+                1,
+                "maintainer",
+                "Please split this into two commits.",
+                author_association="MEMBER",
+            ),
+            _comment(2, "alice", "Done"),
+        ]
+    )
+
+    assert activities[0].author_association == "MEMBER"
+    assert activities[0].is_maintainer_like is True
+    assert activities[1].is_maintainer_like is False

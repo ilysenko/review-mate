@@ -39,7 +39,7 @@ from ..ui.events import (
     LogLine,
 )
 from ..workspace.secrets import redact
-from .comment_gate import evaluate_comment_gate
+from .comment_gate import evaluate_comment_gate, is_maintainer_feedback_handoff
 from .context import WorkerContext
 from .outbound import OutboundBlockedError, post_issue_comment_once
 
@@ -115,6 +115,24 @@ async def _process_issue_inner(
     owner, repo = project.config.owner, project.config.repo_name
 
     issue = summary
+    if issue.state != "open":
+        await ctx.repo.mark_item_closed(
+            project_name,
+            "issue",
+            issue.number,
+            last_action="closed on GitHub before processing",
+        )
+        await ctx.bus.emit(
+            ItemFinished(
+                project=project_name,
+                item_type="issue",
+                number=issue.number,
+                verdict=prior.last_verdict if prior else None,
+                action="closed on GitHub before processing",
+            )
+        )
+        return False
+
     comments = await ctx.gh.list_issue_comments(owner, repo, issue.number)
     activities = normalize_issue_activities(comments)
     comment_gate = await evaluate_comment_gate(
@@ -131,6 +149,17 @@ async def _process_issue_inner(
         labels_prefix=project.config.labels_prefix,
         actionable_parts=comment_gate.actionable_parts,
     )
+
+    if is_maintainer_feedback_handoff(prior, input_fingerprint, comment_gate):
+        return await _execute(
+            ctx,
+            issue,
+            _maintainer_feedback_handoff_action(issue, project.config.labels_prefix, prior),
+            activities,
+            input_fingerprint=input_fingerprint,
+            actionable_parts=comment_gate.actionable_parts,
+            waiting_since=None,
+        )
 
     same = _same_input_action(ctx, issue, prior, input_fingerprint)
     if same is not None:
@@ -268,6 +297,33 @@ def _same_input_action(
         final_verdict=prior.last_verdict,
         reason="input unchanged; no actionable human activity",
     )
+
+
+def _maintainer_feedback_handoff_action(
+    issue: Issue,
+    prefix: str,
+    prior: ItemRecord | None,
+) -> IssueAction:
+    stale = [f"{prefix}/needs-info"]
+    return IssueAction(
+        final_state="human_handoff",
+        final_verdict=prior.last_verdict if prior else None,
+        labels_to_remove=stale,
+        labels_to_keep=_current_mutable_labels_except(
+            {label.name for label in issue.labels},
+            issue_mutable_labels(prefix),
+            stale,
+        ),
+        reason="maintainer feedback handoff; bot suppressed outbound comment",
+    )
+
+
+def _current_mutable_labels_except(
+    current_labels: set[str],
+    mutable_labels: tuple[str, ...],
+    excluded: list[str],
+) -> list[str]:
+    return sorted((current_labels & set(mutable_labels)) - set(excluded))
 
 
 def _waiting_since(action: IssueAction, current: str | None = None) -> str | None:

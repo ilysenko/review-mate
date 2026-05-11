@@ -244,6 +244,7 @@ class RunState:
                 self.watch_interval_s = None
                 self.countdown_now = ev.started_at
                 self.projects.clear()
+                self.actions.clear()
                 self.errors = 0
                 self.items_processed = 0
             elif isinstance(ev, RunFinished):

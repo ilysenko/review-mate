@@ -43,7 +43,7 @@ from ..ui.events import (
     LogLine,
 )
 from ..workspace.secrets import redact, scan_directory
-from .comment_gate import evaluate_comment_gate
+from .comment_gate import evaluate_comment_gate, is_maintainer_feedback_handoff
 from .context import WorkerContext
 from .outbound import OutboundBlockedError, post_issue_comment_once, post_pr_review_once
 
@@ -129,6 +129,23 @@ async def _process_pr_inner(
     # Fetch full PR detail (mergeable_state is only populated here).
     await ctx.bus.emit(ItemStageChanged(project_name, "pr", summary_pr.number, "fetching"))
     pr = await ctx.gh.get_pr(owner, repo, summary_pr.number)
+    if pr.state != "open":
+        await ctx.repo.mark_item_closed(
+            project_name,
+            "pr",
+            pr.number,
+            last_action="closed on GitHub before processing",
+        )
+        await ctx.bus.emit(
+            ItemFinished(
+                project=project_name,
+                item_type="pr",
+                number=pr.number,
+                verdict=prior.last_verdict if prior else None,
+                action="closed on GitHub before processing",
+            )
+        )
+        return False
 
     # Fetch all user-visible activity. Bot output is identified by our hidden
     # marker, not by login, so same-account human comments still count.
@@ -156,6 +173,17 @@ async def _process_pr_inner(
         labels_prefix=project.config.labels_prefix,
         actionable_parts=comment_gate.actionable_parts,
     )
+
+    if is_maintainer_feedback_handoff(prior, input_fingerprint, comment_gate):
+        return await _execute(
+            ctx,
+            pr,
+            _maintainer_feedback_handoff_action(pr, project.config.labels_prefix, prior),
+            activities,
+            input_fingerprint=input_fingerprint,
+            actionable_parts=comment_gate.actionable_parts,
+            waiting_since=None,
+        )
 
     same = _same_input_action(ctx, pr, prior, input_fingerprint)
     if same is not None:
@@ -410,6 +438,13 @@ def _same_input_action(
 def _pr_labels_to_keep_for_prior_state(
     prefix: str, pr: PullRequest, prior: ItemRecord
 ) -> list[str]:
+    if prior.state == "human_handoff":
+        return _current_mutable_labels_except(
+            {label.name for label in pr.labels},
+            pr_mutable_labels(prefix),
+            [f"{prefix}/needs-info"],
+        )
+
     labels: list[str] = []
     if prior.last_verdict in {"trivial", "low", "medium", "high"}:
         labels.append(f"{prefix}/risk-{prior.last_verdict}")
@@ -430,6 +465,33 @@ def _pr_labels_to_keep_for_prior_state(
     if is_fork(pr):
         labels.append(f"{prefix}/fork")
     return labels
+
+
+def _maintainer_feedback_handoff_action(
+    pr: PullRequest,
+    prefix: str,
+    prior: ItemRecord | None,
+) -> PRAction:
+    stale = [f"{prefix}/needs-info"]
+    return PRAction(
+        final_state="human_handoff",
+        final_verdict=prior.last_verdict if prior else None,
+        labels_to_remove=stale,
+        labels_to_keep=_current_mutable_labels_except(
+            {label.name for label in pr.labels},
+            pr_mutable_labels(prefix),
+            stale,
+        ),
+        reason="maintainer feedback handoff; bot suppressed outbound comment",
+    )
+
+
+def _current_mutable_labels_except(
+    current_labels: set[str],
+    mutable_labels: tuple[str, ...],
+    excluded: list[str],
+) -> list[str]:
+    return sorted((current_labels & set(mutable_labels)) - set(excluded))
 
 
 def _waiting_since(action: PRAction, current: str | None = None) -> str | None:

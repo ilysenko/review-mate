@@ -26,6 +26,7 @@ _ACTION_STYLE = {
     "answered_question": "green",
     "requested_review": "green",
     "reported_fix": "green",
+    "maintainer_feedback": "dim",
     "question_to_bot": "cyan",
     "needs_human": "magenta",
 }

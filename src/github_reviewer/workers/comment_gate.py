@@ -33,6 +33,25 @@ class CommentGateResult:
         return bool(self.candidates)
 
 
+def is_maintainer_feedback_handoff(
+    prior: ItemRecord | None,
+    input_fingerprint: str,
+    result: CommentGateResult,
+) -> bool:
+    """True when a maintainer already handled unchanged input publicly."""
+
+    classification = result.classification
+    return (
+        prior is not None
+        and prior.state not in {"error", "running"}
+        and prior.last_input_fingerprint == input_fingerprint
+        and classification is not None
+        and classification.action == "maintainer_feedback"
+        and any(candidate.is_maintainer_like for candidate in result.candidates)
+        and not _contains_explicit_review_request(result.candidates)
+    )
+
+
 async def evaluate_comment_gate(
     ctx: WorkerContext,
     *,
@@ -122,6 +141,7 @@ async def evaluate_comment_gate(
             classifier_error=detail,
         )
 
+    classification = _normalize_classification(classification, candidates)
     actionable = candidate_parts if classification.is_actionable else []
     await ctx.repo.record_action(
         ctx.run_id,
@@ -183,4 +203,42 @@ def _historical_actionable_parts(
     candidate_parts = {activity.fingerprint_part for activity in candidates}
     return sorted(
         part for part in human_fingerprint_parts(activities) if part not in candidate_parts
+    )
+
+
+def _normalize_classification(
+    classification: CommentClassification,
+    candidates: list[Activity],
+) -> CommentClassification:
+    if (
+        classification.action in {"ignore", "maintainer_feedback"}
+        and _contains_explicit_review_request(candidates)
+    ):
+        return CommentClassification(
+            action="requested_review",
+            confidence=max(classification.confidence, 0.9),
+            reason="explicit review request overrides silent handoff",
+        )
+    if classification.action == "maintainer_feedback" and not any(
+        candidate.is_maintainer_like for candidate in candidates
+    ):
+        return CommentClassification(
+            action="substantive",
+            confidence=max(classification.confidence, 0.8),
+            reason="non-maintainer feedback remains actionable",
+        )
+    return classification
+
+
+def _contains_explicit_review_request(candidates: list[Activity]) -> bool:
+    needles = (
+        "/review",
+        "please review again",
+        "review again",
+        "rerun review",
+        "re-run review",
+    )
+    return any(
+        any(needle in candidate.body.lower() for needle in needles)
+        for candidate in candidates
     )

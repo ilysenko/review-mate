@@ -79,7 +79,7 @@ def test_comment_gate_state_is_visible_without_debug_log() -> None:
     assert "comments ignore 0.93 via codex" in text
 
 
-def test_run_started_resets_project_counters_but_keeps_recent_actions() -> None:
+def test_run_started_resets_project_counters_and_recent_actions() -> None:
     state = RunState()
     state.apply(RunStarted(mode="watch", started_at=1000))
     state.apply(ProjectStarted(name="test-repo", prs_total=1, issues_total=0))
@@ -112,7 +112,7 @@ def test_run_started_resets_project_counters_but_keeps_recent_actions() -> None:
     assert project.items_done == 0
     assert project.items == {}
     assert state.items_processed == 0
-    assert state.actions[0].title == "Fix storage lifetime"
+    assert list(state.actions) == []
 
 
 def test_compact_projects_panel_shows_active_item_summary() -> None:

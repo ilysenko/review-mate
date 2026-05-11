@@ -12,6 +12,7 @@ from typing import Literal
 from .models import IssueComment, PullRequestReview, PullRequestReviewComment
 
 Surface = Literal["issue_comment", "pr_review", "pr_review_comment"]
+MAINTAINER_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
 
 MARKER_PREFIX = "github-reviewer:v1"
 _MARKER_RE = re.compile(r"<!--\s*github-reviewer:v1\s+([^>]*)-->")
@@ -38,6 +39,8 @@ class Activity:
     created_at: datetime
     marker: Marker | None
     updated_at: datetime | None = None
+    author_association: str = "NONE"
+    review_state: str | None = None
 
     @property
     def is_bot(self) -> bool:
@@ -50,6 +53,10 @@ class Activity:
     @property
     def fingerprint_part(self) -> str:
         return f"{self.surface}:{self.github_id}"
+
+    @property
+    def is_maintainer_like(self) -> bool:
+        return self.author_association.upper() in MAINTAINER_ASSOCIATIONS
 
 
 def body_hash(body: str) -> str:
@@ -145,6 +152,7 @@ def normalize_issue_activities(comments: list[IssueComment]) -> list[Activity]:
                 created_at=c.created_at,
                 marker=parse_marker(c.body),
                 updated_at=c.updated_at,
+                author_association=c.author_association,
             )
             for c in comments
         ],
@@ -170,6 +178,8 @@ def normalize_pr_activities(
                 created_at=review.submitted_at or datetime.min,
                 marker=parse_marker(review.body),
                 updated_at=review.submitted_at,
+                author_association=review.author_association,
+                review_state=review.state,
             )
         )
     for comment in review_comments:
@@ -182,6 +192,7 @@ def normalize_pr_activities(
                 created_at=comment.created_at,
                 marker=parse_marker(comment.body),
                 updated_at=comment.updated_at,
+                author_association=comment.author_association,
             )
         )
     return sorted(activities, key=lambda a: (a.created_at, a.github_id))

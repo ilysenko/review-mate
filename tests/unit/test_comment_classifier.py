@@ -27,6 +27,16 @@ def test_parse_comment_classification_rejects_unknown_action() -> None:
     assert result is None
 
 
+def test_maintainer_feedback_is_not_actionable() -> None:
+    result = parse_comment_classification(
+        '```json\n{"action":"maintainer_feedback","confidence":0.88,"reason":"owner gave review"}\n```'
+    )
+
+    assert result is not None
+    assert result.action == "maintainer_feedback"
+    assert result.is_actionable is False
+
+
 def test_scrubbed_env_drops_llm_api_keys(monkeypatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")

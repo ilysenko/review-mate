@@ -273,12 +273,39 @@ async def _process_project(
                 pr = await gh.get_pr(owner, repo_name, r.item_number)
                 if pr.state == "open":
                     prs.append(pr)
+                else:
+                    await repo.mark_item_closed(
+                        project_name,
+                        "pr",
+                        r.item_number,
+                        last_action="closed on GitHub during fasttick",
+                    )
             except Exception:
                 continue
         issues = []
     else:
         prs = await gh.list_open_prs(owner, repo_name)
         issues = await gh.list_open_issues(owner, repo_name)
+        closed_prs = await repo.mark_items_not_open(
+            project_name,
+            "pr",
+            {pr.number for pr in prs},
+        )
+        closed_issues = await repo.mark_items_not_open(
+            project_name,
+            "issue",
+            {issue.number for issue in issues},
+        )
+        if closed_prs or closed_issues:
+            await bus.emit(
+                LogLine(
+                    level="INFO",
+                    message=(
+                        f"[{project_name}] marked closed items "
+                        f"(prs={closed_prs}, issues={closed_issues})"
+                    ),
+                )
+            )
 
     await bus.emit(
         ProjectStarted(name=project_name, prs_total=len(prs), issues_total=len(issues))

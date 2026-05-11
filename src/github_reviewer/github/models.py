@@ -79,6 +79,7 @@ class IssueComment(_Loose):
     body: str | None = None
     created_at: datetime
     updated_at: datetime
+    author_association: str = "NONE"
 
 
 class PullRequestReview(_Loose):
@@ -88,6 +89,7 @@ class PullRequestReview(_Loose):
     state: str
     submitted_at: datetime | None = None
     commit_id: str | None = None
+    author_association: str = "NONE"
 
 
 class PullRequestReviewComment(_Loose):
@@ -100,6 +102,7 @@ class PullRequestReviewComment(_Loose):
     line: int | None = None
     original_line: int | None = None
     commit_id: str | None = None
+    author_association: str = "NONE"
 
 
 class CheckRun(_Loose):

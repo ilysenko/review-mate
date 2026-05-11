@@ -18,11 +18,13 @@ ItemState = Literal[
     "tests_failed",
     "awaiting_author",
     "awaiting_reporter",
+    "human_handoff",
     "needs_human",
     "reviewed",
     "answered",
     "merged",
     "skipped",
+    "closed",
     "error",
 ]
 
@@ -135,6 +137,74 @@ class Repository:
                 (project, item_type, item_number),
             )
             await db.commit()
+
+    async def mark_item_closed(
+        self,
+        project: str,
+        item_type: ItemType,
+        item_number: int,
+        *,
+        last_action: str = "closed on GitHub",
+    ) -> bool:
+        """Mark one tracked item closed after GitHub reports it is no longer open."""
+
+        async with db_module.connect(self.db_path) as db:
+            cursor = await db.execute(
+                """
+                UPDATE items
+                SET state = 'closed',
+                    last_action = ?,
+                    last_processed_at = ?,
+                    waiting_since = NULL,
+                    started_at = NULL
+                WHERE project = ?
+                  AND item_type = ?
+                  AND item_number = ?
+                  AND state != 'closed'
+                """,
+                (last_action, _now(), project, item_type, item_number),
+            )
+            await db.commit()
+            return bool(cursor.rowcount)
+
+    async def mark_items_not_open(
+        self,
+        project: str,
+        item_type: ItemType,
+        open_numbers: set[int],
+    ) -> int:
+        """Close tracked rows absent from the current GitHub open-item listing."""
+
+        async with db_module.connect(self.db_path) as db:
+            params: list[object] = [
+                "closed on GitHub; removed from open listing",
+                _now(),
+                project,
+                item_type,
+            ]
+            not_open_clause = ""
+            if open_numbers:
+                placeholders = ",".join("?" * len(open_numbers))
+                not_open_clause = f"AND item_number NOT IN ({placeholders})"
+                params.extend(sorted(open_numbers))
+
+            cursor = await db.execute(
+                f"""
+                UPDATE items
+                SET state = 'closed',
+                    last_action = ?,
+                    last_processed_at = ?,
+                    waiting_since = NULL,
+                    started_at = NULL
+                WHERE project = ?
+                  AND item_type = ?
+                  AND state != 'closed'
+                  {not_open_clause}
+                """,
+                params,
+            )
+            await db.commit()
+            return cursor.rowcount or 0
 
     async def reclaim_orphan_locks(self) -> int:
         """Reclaim rows stuck in `state='running'` from a prior killed process.

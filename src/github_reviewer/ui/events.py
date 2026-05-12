@@ -42,6 +42,7 @@ class ItemStarted:
     number: int
     title: str
     author: str
+    labels: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -98,6 +99,8 @@ class ItemFinished:
     number: int
     verdict: str | None
     action: str
+    final_state: str | None = None
+    labels: list[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -177,9 +180,11 @@ class ItemUIState:
     number: int
     title: str
     author: str
+    labels: list[str] = field(default_factory=list)
     stage: str = "queued"
     started_at: float = 0.0
     finished_at: float | None = None
+    final_state: str | None = None
     verdict: str | None = None
     action: str | None = None
     stage_history: list[str] = field(default_factory=list)
@@ -279,6 +284,7 @@ class RunState:
                 ps.items[key] = ItemUIState(
                     item_type=ev.item_type, number=ev.number,
                     title=ev.title, author=ev.author,
+                    labels=list(ev.labels),
                     stage="started", started_at=time.time(),
                     stage_history=["started"],
                 )
@@ -355,8 +361,11 @@ class RunState:
                     item.stage = "finished"
                     _append_stage(item, "finished")
                     item.finished_at = time.time()
+                    item.final_state = ev.final_state
                     item.verdict = ev.verdict
                     item.action = ev.action
+                    if ev.labels is not None:
+                        item.labels = list(ev.labels)
                 ps.items_done += 1
                 self.items_processed += 1
                 self.actions.appendleft(

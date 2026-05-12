@@ -85,6 +85,7 @@ async def process_pr(ctx: WorkerContext, summary_pr: PullRequest) -> bool:
         ItemStarted(
             project=project_name, item_type="pr", number=summary_pr.number,
             title=summary_pr.title, author=summary_pr.user.login,
+            labels=[label.name for label in summary_pr.labels],
         )
     )
 
@@ -112,6 +113,7 @@ async def process_pr(ctx: WorkerContext, summary_pr: PullRequest) -> bool:
             ItemFinished(
                 project=project_name, item_type="pr", number=summary_pr.number,
                 verdict=None, action="cancelled" if is_cancel else "error",
+                final_state="error",
             )
         )
         if is_cancel:
@@ -143,6 +145,8 @@ async def _process_pr_inner(
                 number=pr.number,
                 verdict=prior.last_verdict if prior else None,
                 action="closed on GitHub before processing",
+                final_state="closed",
+                labels=[label.name for label in pr.labels],
             )
         )
         return False
@@ -757,7 +761,24 @@ async def _execute(
             project=project_name, item_type="pr", number=pr.number,
             verdict=action.final_verdict,
             action=outbound_error or action.reason or "noop",
+            final_state="error" if outbound_error else action.final_state,
+            labels=_updated_labels(
+                {label.name for label in pr.labels},
+                labels_to_add,
+                labels_to_remove,
+                extra_add=[] if not outbound_error else [f"{ctx.project.config.labels_prefix}/error"],
+            ),
         )
     )
 
     return mutated
+
+
+def _updated_labels(
+    current: set[str],
+    labels_to_add: list[str],
+    labels_to_remove: list[str],
+    *,
+    extra_add: list[str] | None = None,
+) -> list[str]:
+    return sorted((current | set(labels_to_add) | set(extra_add or [])) - set(labels_to_remove))

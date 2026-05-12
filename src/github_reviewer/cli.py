@@ -45,8 +45,8 @@ def main() -> None:
     default="full",
     help=(
         "full = standard hourly tick; fasttick = re-poll awaiting_tests; "
-        "once = single interactive tick with the Rich Live UI; "
-        "watch = foreground forever-loop with the Live UI (Ctrl+C to stop)"
+        "once = single interactive tick with the Textual TUI; "
+        "watch = foreground forever-loop with the TUI (q or Ctrl+C to stop)"
     ),
 )
 @click.option(

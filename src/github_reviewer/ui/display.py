@@ -1,4 +1,4 @@
-"""Two Display backends: full Live UI for TTY, compact log for non-TTY."""
+"""Two Display backends: Textual TUI for TTY, compact log for non-TTY."""
 
 from __future__ import annotations
 
@@ -7,9 +7,8 @@ import time
 from typing import Protocol
 
 from rich.console import Console
-from rich.layout import Layout
-from rich.live import Live
 
+from .control import RunControl
 from .events import (
     AnalyzerFinished,
     AnalyzerStarted,
@@ -27,86 +26,30 @@ from .events import (
     RunStarted,
     RunState,
 )
-from .widgets import (
-    fmt_clock,
-    render_activity_panel,
-    render_finished_summary,
-    render_header,
-    render_log_tail,
-    render_projects_table,
-)
+from .tui import TextualDisplay
+from .widgets import fmt_clock
 
 
 class Display(Protocol):
     """A subscriber that also knows when the run starts/ends."""
 
     def apply(self, event: Event) -> None: ...
-    def __enter__(self) -> Display: ...
-    def __exit__(self, *exc) -> None: ...
+    async def __aenter__(self) -> Display: ...
+    async def __aexit__(self, *exc) -> None: ...
 
 
-def select_display(state: RunState, *, force_tty: bool | None = None) -> Display:
+def select_display(
+    state: RunState,
+    *,
+    run_control: RunControl | None = None,
+    force_tty: bool | None = None,
+) -> Display:
     """Pick Live (TTY) vs Log (non-TTY) renderer."""
 
     is_tty = sys.stdout.isatty() if force_tty is None else force_tty
     if is_tty:
-        return RichLiveDisplay(state)
+        return TextualDisplay(state, run_control=run_control)
     return RichLogDisplay(state)
-
-
-class RichLiveDisplay:
-    """Full-screen Live UI for interactive runs."""
-
-    def __init__(self, state: RunState) -> None:
-        self.state = state
-        self.console = Console()
-        self._live: Live | None = None
-        self._layout = self._build_layout()
-
-    def _build_layout(self) -> Layout:
-        layout = Layout(name="root")
-        layout.split_column(
-            Layout(name="header", size=3),
-            Layout(name="body"),
-            Layout(name="log", size=10),
-        )
-        layout["body"].split_row(
-            Layout(name="activity", ratio=5),
-            Layout(name="projects", ratio=2),
-        )
-        return layout
-
-    def __enter__(self) -> RichLiveDisplay:
-        self._render_into_layout()
-        self._live = Live(
-            self._layout,
-            console=self.console,
-            refresh_per_second=8,
-            screen=False,
-            transient=False,
-        )
-        self._live.__enter__()
-        return self
-
-    def __exit__(self, *exc) -> None:
-        # Final render so the last state is visible after exit.
-        self._render_into_layout()
-        if self._live is not None:
-            self._live.__exit__(*exc)
-
-    def _render_into_layout(self) -> None:
-        self._layout["header"].update(render_header(self.state))
-        self._layout["activity"].update(render_activity_panel(self.state))
-        self._layout["projects"].update(render_projects_table(self.state))
-        self._layout["log"].update(render_log_tail(self.state))
-
-    def apply(self, event: Event) -> None:
-        # State already updated by the bus's other subscriber (RunState).
-        # We just trigger a re-render.
-        self._render_into_layout()
-        if isinstance(event, RunFinished):
-            # Show summary panel briefly in the primary activity slot.
-            self._layout["activity"].update(render_finished_summary(self.state))
 
 
 class RichLogDisplay:
@@ -118,10 +61,10 @@ class RichLogDisplay:
         self.console = Console(force_terminal=True, no_color=False, soft_wrap=True)
         self._project_started_at: dict[str, float] = {}
 
-    def __enter__(self) -> RichLogDisplay:
+    async def __aenter__(self) -> RichLogDisplay:
         return self
 
-    def __exit__(self, *exc) -> None:
+    async def __aexit__(self, *exc) -> None:
         if self.state.started_at and self.state.finished_at is None:
             self._line(f"[bold]run interrupted after {time.time() - self.state.started_at:.0f}s[/]")
 

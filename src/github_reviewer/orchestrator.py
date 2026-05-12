@@ -19,6 +19,7 @@ from .projects import LoadedProject, load_all_projects
 from .settings import GlobalConfig, Settings
 from .state.db import init_db
 from .state.repository import Repository
+from .ui.control import RunControl
 from .ui.display import select_display
 from .ui.events import (
     BudgetUpdated,
@@ -58,6 +59,7 @@ class _RunCtx:
     auth: PATAuth
     project_sem: asyncio.Semaphore
     global_cfg: GlobalConfig
+    run_control: RunControl
 
 
 async def _setup(settings: Settings, bus: EventBus | None) -> _RunCtx | None:
@@ -76,7 +78,8 @@ async def _setup(settings: Settings, bus: EventBus | None) -> _RunCtx | None:
     bus.subscribe(state)
 
     # Logging is set up by CLI before this is called so log lines go to the bus too.
-    display = select_display(state)
+    run_control = RunControl()
+    display = select_display(state, run_control=run_control)
     bus.subscribe(display)
 
     projects = load_all_projects(settings.projects_dir)
@@ -96,6 +99,7 @@ async def _setup(settings: Settings, bus: EventBus | None) -> _RunCtx | None:
         auth=auth,
         project_sem=project_sem,
         global_cfg=global_cfg,
+        run_control=run_control,
     )
 
 
@@ -191,8 +195,11 @@ async def run(
     rctx = await _setup(settings, bus)
     if rctx is None:
         return 0
-    with rctx.display:
-        await _run_one_tick(rctx, mode)
+    try:
+        async with rctx.display:
+            await _run_one_tick(rctx, mode)
+    except asyncio.CancelledError:
+        return 130
     return 1 if rctx.state.errors else 0
 
 
@@ -213,7 +220,7 @@ async def run_watch(
         return 0
 
     rc = 0
-    with rctx.display:
+    async with rctx.display:
         while True:
             try:
                 await _run_one_tick(rctx, "watch")
@@ -221,26 +228,48 @@ async def run_watch(
                 break
             rc = 1 if rctx.state.errors else 0
             await rctx.bus.emit(
-                LogLine(level="INFO", message=f"⏸  next tick in {interval_s}s — Ctrl+C to stop")
+                LogLine(level="INFO", message=f"next tick in {interval_s}s — Ctrl+C/q to stop")
             )
             try:
-                await _sleep_until_next_tick(rctx.bus, interval_s)
+                await _sleep_until_next_tick(
+                    rctx.bus,
+                    interval_s,
+                    run_control=rctx.run_control,
+                )
             except asyncio.CancelledError:
                 break
     return rc
 
 
-async def _sleep_until_next_tick(bus: EventBus, interval_s: int) -> None:
+async def _sleep_until_next_tick(
+    bus: EventBus,
+    interval_s: int,
+    *,
+    run_control: RunControl | None = None,
+) -> None:
     next_run_at = time.time() + interval_s
     await bus.emit(WatchSleepStarted(next_run_at=next_run_at, interval_s=interval_s))
     try:
+        if run_control is not None and run_control.consume_run_now():
+            await bus.emit(LogLine(level="INFO", message="run requested now"))
+            return
         while True:
             now = time.time()
             remaining = next_run_at - now
             if remaining <= 0:
                 break
             await bus.emit(WatchSleepTick(now=now))
-            await asyncio.sleep(min(1.0, remaining))
+            sleep_s = min(1.0, remaining)
+            if run_control is None:
+                await asyncio.sleep(sleep_s)
+                continue
+            try:
+                await asyncio.wait_for(run_control.event.wait(), timeout=sleep_s)
+            except TimeoutError:
+                continue
+            if run_control.consume_run_now():
+                await bus.emit(LogLine(level="INFO", message="run requested now"))
+                return
     finally:
         await bus.emit(WatchSleepFinished())
 

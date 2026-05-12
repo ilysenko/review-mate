@@ -15,9 +15,9 @@ _VERDICT_STYLE = {
     "trivial": "green",
     "low": "bright_green",
     "medium": "yellow",
-    "high": "red",
+    "high": "pink1",
     "needs-info": "cyan",
-    "needs-human": "magenta",
+    "needs-human": "pink1",
 }
 
 _ACTION_STYLE = {
@@ -88,6 +88,10 @@ def _item_label(item_type: str, number: int) -> str:
 
 
 def render_header(state: RunState) -> Panel:
+    return Panel(render_status_line(state), border_style="cyan", padding=(0, 1))
+
+
+def render_status_line(state: RunState) -> Text:
     elapsed = (state.finished_at or time.time()) - state.started_at if state.started_at else 0
     line = Text(no_wrap=True, overflow="ellipsis")
     line.append("GitHub Review Mate", style="bold")
@@ -106,7 +110,8 @@ def render_header(state: RunState) -> Panel:
     if state.budget.api_max:
         pct = state.budget.api_used / state.budget.api_max * 100
         line.append(f"  •  api {pct:5.1f}%", style="dim")
-    return Panel(line, border_style="cyan", padding=(0, 1))
+    line.append("  •  a/l focus  tab switch  q quit", style="dim")
+    return line
 
 
 def render_projects_table(state: RunState) -> Panel:
@@ -163,6 +168,228 @@ def render_activity_panel(state: RunState) -> Panel:
     )
 
     return Panel(Group(*blocks), title="Activity", border_style="magenta", padding=(0, 1))
+
+
+def render_maintainer_activity(state: RunState) -> Group:
+    """Project-grouped activity view for the scrollable Textual TUI."""
+
+    blocks: list[Text] = []
+    if not state.projects:
+        return Group(Text("no projects yet", style="dim"))
+
+    for project_idx, project in enumerate(state.projects.values()):
+        if project_idx:
+            blocks.append(Text(""))
+        blocks.extend(_render_project_activity(project))
+
+    return Group(*blocks)
+
+
+def _render_project_activity(project: ProjectUIState) -> list[Text]:
+    items_total = project.prs_total + project.issues_total
+    items_str = f"{project.items_done}/{items_total}" if items_total else str(project.items_done)
+    elapsed = (project.finished_at or time.time()) - project.started_at if project.started_at else 0
+
+    header = Text(no_wrap=True, overflow="ellipsis")
+    header.append(_project_status_label(project), style=_project_status_style(project))
+    header.append("  ")
+    header.append(project.name, style="bold cyan")
+    header.append(f"  {items_str} items", style="white")
+    header.append(f"  PRs {project.prs_total}", style="dim")
+    header.append(f"  issues {project.issues_total}", style="dim")
+    header.append(f"  {_fmt_duration(elapsed)}", style="dim")
+
+    lines = [header]
+    lines.extend(_render_project_item_section(project, "pr", "Pull requests"))
+    lines.extend(_render_project_item_section(project, "issue", "Issues"))
+    return lines
+
+
+def _render_project_item_section(
+    project: ProjectUIState,
+    item_type: str,
+    title: str,
+) -> list[Text]:
+    items = [
+        item for item in project.items.values()
+        if item.item_type == item_type
+    ]
+    items = sorted(items, key=lambda item: (item.finished_at is not None, item.started_at, item.number))
+    total = project.prs_total if item_type == "pr" else project.issues_total
+
+    title_line = Text(no_wrap=True, overflow="ellipsis")
+    title_line.append(f"  {title}", style="bold")
+    title_line.append(f"  {len(items)}/{total}", style="dim")
+    lines = [title_line]
+    if not items:
+        lines.append(Text("    no visible items this tick", style="dim"))
+        return lines
+
+    for item in items:
+        lines.extend(_render_maintainer_item(item))
+    return lines
+
+
+def _render_maintainer_item(item: ItemUIState) -> list[Text]:
+    label = _item_label(item.item_type, item.number)
+    state = _item_display_state(item)
+    state_style = _item_state_style(state)
+
+    head = Text(no_wrap=True, overflow="ellipsis")
+    head.append("    ")
+    head.append(label, style="bold white")
+    head.append("  ")
+    head.append(item.title or "(untitled)", style="bold")
+    head.append(f"  @{item.author}", style="dim")
+    head.append("  [", style="dim")
+    head.append(state, style=state_style)
+    head.append("]", style="dim")
+
+    lines = [head]
+    detail_parts: list[Text] = []
+    detail = _render_item_detail(item)
+    if detail is not None:
+        detail_parts.append(detail)
+    gate = _comment_gate_line(item)
+    if gate is not None:
+        detail_parts.append(gate)
+    if item.analyzers:
+        agents = Text(no_wrap=True, overflow="ellipsis")
+        agents.append("      agents ", style="dim")
+        for analyzer in item.analyzers.values():
+            agents.append(_analyzer_pill(analyzer))
+            agents.append(" ")
+        detail_parts.append(agents)
+    lines.extend(detail_parts)
+    return lines
+
+
+def _render_item_detail(item: ItemUIState) -> Text | None:
+    if not item.action and not item.labels and not item.verdict:
+        return None
+
+    detail = Text(no_wrap=True, overflow="ellipsis")
+    detail.append("      ")
+    if item.action:
+        detail.append(compact_action_text(item.action), style=_action_text_style(item.action))
+    if item.labels:
+        if item.action:
+            detail.append("  ", style="dim")
+        detail.append("labels:", style="dim")
+        detail.append(_compact_labels(item.labels), style="grey70")
+    if item.verdict:
+        if item.action or item.labels:
+            detail.append("  ", style="dim")
+        verdict_style = _VERDICT_STYLE.get(item.verdict, "white")
+        detail.append("risk:", style="dim")
+        detail.append(item.verdict, style=verdict_style)
+    return detail
+
+
+def _action_text_style(action: str) -> str:
+    if action == "error" or " failed:" in action:
+        return "pink1"
+    return "white"
+
+
+def compact_action_text(action: str | None) -> str:
+    """Short display-only wording for persisted worker action/reason strings."""
+
+    if not action:
+        return "noop"
+
+    exact = {
+        "input unchanged; no actionable human activity": "unchanged · no human signal",
+        "needs-info grace period elapsed; escalated to human": "info timeout · human review",
+        "maintainer feedback handoff; bot suppressed outbound comment": "maintainer replied · bot quiet",
+        "manual skip label present": "manual skip",
+        "skip label": "manual skip",
+        "PR is draft": "draft",
+        "CI in progress": "ci running",
+        "CI failed": "ci failed",
+        "no checks for head SHA; waiting": "waiting for checks",
+        "no checks for head SHA; triggering configured workflow": "triggering checks",
+        "first-time contributor; approved pending workflow runs": "approved workflow",
+        "branch protection blocking; bot will not bypass": "branch protection",
+        "both analyzers failed": "analyzers failed",
+        "analyzer divergence": "agent divergence",
+        "analyzer asked for more info": "needs info",
+        "needs-info": "needs info",
+        "needs-human": "human review",
+        "answered": "answered",
+        "closed on GitHub before processing": "closed",
+        "closed on GitHub during fasttick": "closed",
+        "closed on GitHub; removed from open listing": "closed",
+    }
+    if action in exact:
+        return exact[action]
+
+    if action.startswith("mergeable_state="):
+        return "merge conflict"
+    if action.startswith("risk="):
+        return "risk " + action.removeprefix("risk=")
+    if action.startswith("auto-merge:"):
+        return "auto-merged"
+    if action.startswith("dry-run; would have auto-merged"):
+        return "dry-run merge"
+    for prefix, label in (
+        ("clone failed:", "clone failed"),
+        ("add_issue_comment failed:", "comment failed"),
+        ("create_pr_review failed:", "review failed"),
+        ("merge_pr failed:", "merge failed"),
+        ("workflow_dispatch failed:", "workflow failed"),
+    ):
+        if action.startswith(prefix):
+            tail = action.removeprefix(prefix).strip()
+            if not tail:
+                return label
+            return f"{label}: {tail[:60]}"
+    return action[:80]
+
+
+def _project_status_label(project: ProjectUIState) -> str:
+    if project.status == "running":
+        return "RUN"
+    if project.status == "done":
+        return "OK"
+    return "WAIT"
+
+
+def _project_status_style(project: ProjectUIState) -> str:
+    if project.status == "running":
+        return "bold cyan"
+    if project.status == "done":
+        return "bold green"
+    return "dim"
+
+
+def _item_display_state(item: ItemUIState) -> str:
+    if item.final_state:
+        return item.final_state.replace("_", "-")
+    if item.stage == "finished":
+        return "done"
+    return item.stage.replace("_", "-")
+
+
+def _item_state_style(state: str) -> str:
+    if state in {"error", "needs-human", "secrets-scan"}:
+        return "pink1"
+    if state in {"awaiting-tests", "tests-failed", "awaiting-author", "awaiting-reporter"}:
+        return "yellow"
+    if state in {"human-handoff", "needs-info", "comment-gate"}:
+        return "cyan"
+    if state in {"reviewed", "answered", "merged", "done"}:
+        return "green"
+    if state in {"skipped", "closed"}:
+        return "dim"
+    return "white"
+
+
+def _compact_labels(labels: list[str], *, limit: int = 4) -> str:
+    compact = [label.split("/", 1)[-1] for label in sorted(set(labels))]
+    shown = compact[:limit]
+    suffix = f", +{len(compact) - limit}" if len(compact) > limit else ""
+    return "[" + ", ".join(shown) + suffix + "]"
 
 
 def _render_project_block(p: ProjectUIState) -> list[Text]:
@@ -352,14 +579,18 @@ def _render_action_record(rec: ActionRecord) -> list[Text]:
 def render_log_tail(state: RunState) -> Panel:
     lines: list[Text] = []
     for ts, level, msg in list(state.log_tail):
-        style = {"WARNING": "yellow", "ERROR": "red", "DEBUG": "dim"}.get(level, "white")
-        line = Text(no_wrap=True, overflow="ellipsis")
-        line.append(f"{fmt_clock(ts)} ", style="dim")
-        line.append(f"{level:<7} ", style=style)
-        line.append(msg, style=style if level in ("WARNING", "ERROR") else "white")
-        lines.append(line)
+        lines.append(render_log_line(ts, level, msg))
     body = Group(*lines) if lines else Text("(no log lines yet)", style="dim")
     return Panel(body, title="Log", border_style="grey50")
+
+
+def render_log_line(ts: float, level: str, msg: str) -> Text:
+    style = {"WARNING": "yellow", "ERROR": "red", "DEBUG": "dim"}.get(level, "white")
+    line = Text(no_wrap=True, overflow="ellipsis")
+    line.append(f"{fmt_clock(ts)} ", style="dim")
+    line.append(f"{level:<7} ", style=style)
+    line.append(msg, style=style if level in ("WARNING", "ERROR") else "white")
+    return line
 
 
 def render_finished_summary(state: RunState) -> Panel:

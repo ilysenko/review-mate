@@ -72,6 +72,7 @@ async def process_issue(ctx: WorkerContext, summary: Issue) -> bool:
         ItemStarted(
             project=project_name, item_type="issue", number=summary.number,
             title=summary.title, author=summary.user.login,
+            labels=[label.name for label in summary.labels],
         )
     )
 
@@ -100,6 +101,7 @@ async def process_issue(ctx: WorkerContext, summary: Issue) -> bool:
             ItemFinished(
                 project=project_name, item_type="issue", number=summary.number,
                 verdict=None, action="cancelled" if is_cancel else "error",
+                final_state="error",
             )
         )
         if is_cancel:
@@ -129,6 +131,8 @@ async def _process_issue_inner(
                 number=issue.number,
                 verdict=prior.last_verdict if prior else None,
                 action="closed on GitHub before processing",
+                final_state="closed",
+                labels=[label.name for label in issue.labels],
             )
         )
         return False
@@ -470,6 +474,23 @@ async def _execute(
             project=project_name, item_type="issue", number=issue.number,
             verdict=action.final_verdict,
             action=outbound_error or action.reason or "noop",
+            final_state="error" if outbound_error else action.final_state,
+            labels=_updated_labels(
+                {label.name for label in issue.labels},
+                labels_to_add,
+                labels_to_remove,
+                extra_add=[] if not outbound_error else [f"{ctx.project.config.labels_prefix}/error"],
+            ),
         )
     )
     return mutated
+
+
+def _updated_labels(
+    current: set[str],
+    labels_to_add: list[str],
+    labels_to_remove: list[str],
+    *,
+    extra_add: list[str] | None = None,
+) -> list[str]:
+    return sorted((current | set(labels_to_add) | set(extra_add or [])) - set(labels_to_remove))
